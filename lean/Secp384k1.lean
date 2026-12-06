@@ -7,3 +7,4 @@ import Secp384k1.Limbs32
 import Secp384k1.GroupFormulas
 import Secp384k1.CurveProofs
 import Secp384k1.ECPP
+import Secp384k1.Protocol
