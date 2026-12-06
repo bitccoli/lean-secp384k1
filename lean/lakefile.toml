@@ -1,0 +1,6 @@
+name = "secp384k1"
+version = "0.1.0"
+defaultTargets = ["Secp384k1"]
+
+[[lean_lib]]
+name = "Secp384k1"
