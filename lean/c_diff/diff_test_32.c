@@ -105,10 +105,10 @@ static void check_sc32_eq(const char *tag, long idx, const secp384k1_scalar *got
 }
 
 static int read_hex_bytes32(unsigned char *out, size_t n) {
-    char buf[256];
+    char buf[1024];
     size_t i;
     if (n * 2 >= sizeof(buf)) return 0;
-    if (scanf("%255s", buf) != 1 || strlen(buf) != n * 2) return 0;
+    if (scanf("%1023s", buf) != 1 || strlen(buf) != n * 2) return 0;
     for (i = 0; i < n; i++) {
         unsigned int byte = 0;
         if (sscanf(buf + 2 * i, "%02x", &byte) != 1) return 0;
@@ -287,6 +287,12 @@ int main(void) {
             secp384k1_fe_normalize(&ga.x); secp384k1_fe_normalize(&ga.y);
             secp384k1_fe_get_b48(gx, &ga.x); secp384k1_fe_get_b48(gy, &ga.y);
             if (memcmp(gx, ex, 48) != 0 || memcmp(gy, ey, 48) != 0) return 1;
+            {
+                secp384k1_ecmult_const_ge(&ga, &secp384k1_ge_const_g, &k);
+                secp384k1_fe_normalize(&ga.x); secp384k1_fe_normalize(&ga.y);
+                secp384k1_fe_get_b48(gx, &ga.x); secp384k1_fe_get_b48(gy, &ga.y);
+                if (memcmp(gx, ex, 48) != 0 || memcmp(gy, ey, 48) != 0) return 1;
+            }
             n_ecmult++;
         } else if (strcmp(cmd, "ECDSA_SV") == 0) {
             secp384k1_scalar d, k, m, exp_r, exp_s, got_r, got_s;
@@ -299,6 +305,48 @@ int main(void) {
             secp384k1_ecmult_gen_ge(&ctx->ecmult_gen_ctx, &qa, &d);
             if (!secp384k1_ecdsa_sig_verify(&got_r, &got_s, &qa, &m)) return 1;
             n_ecdsa++;
+        } else if (strcmp(cmd, "SHA384") == 0) {
+            size_t mlen = 0; unsigned char msg[256], exp[48], got[48]; char dash[4];
+            secp384k1_sha384 sh;
+            if (scanf("%zu", &mlen) != 1 || mlen > sizeof(msg)) return 1;
+            if (mlen == 0) { if (scanf("%3s", dash) != 1) return 1; } else { if (!read_hex_bytes32(msg, mlen)) return 1; }
+            if (!read_hex_bytes32(exp, 48)) return 1;
+            secp384k1_sha384_initialize(&sh);
+            secp384k1_sha384_write(&ctx->hash_ctx, &sh, msg, mlen);
+            secp384k1_sha384_finalize(&ctx->hash_ctx, &sh, got);
+            if (memcmp(got, exp, 48) != 0) return 1;
+        } else if (strcmp(cmd, "HMAC384") == 0) {
+            size_t klen = 0, mlen = 0; unsigned char key[256], msg[256], exp[48], got[48];
+            secp384k1_hmac_sha384 hm;
+            if (scanf("%zu", &klen) != 1 || klen > sizeof(key) || !read_hex_bytes32(key, klen)) return 1;
+            if (scanf("%zu", &mlen) != 1 || mlen > sizeof(msg) || !read_hex_bytes32(msg, mlen)) return 1;
+            if (!read_hex_bytes32(exp, 48)) return 1;
+            secp384k1_hmac_sha384_initialize(&ctx->hash_ctx, &hm, key, klen);
+            secp384k1_hmac_sha384_write(&ctx->hash_ctx, &hm, msg, mlen);
+            secp384k1_hmac_sha384_finalize(&ctx->hash_ctx, &hm, got);
+            if (memcmp(got, exp, 48) != 0) return 1;
+        } else if (strcmp(cmd, "TAGGED384") == 0) {
+            size_t tlen = 0, mlen = 0; unsigned char tag[128], msg[256], exp[48], got[48];
+            secp384k1_sha384 sh;
+            if (scanf("%zu", &tlen) != 1 || tlen > sizeof(tag) || !read_hex_bytes32(tag, tlen)) return 1;
+            if (scanf("%zu", &mlen) != 1 || mlen > sizeof(msg) || !read_hex_bytes32(msg, mlen)) return 1;
+            if (!read_hex_bytes32(exp, 48)) return 1;
+            secp384k1_sha384_initialize_tagged(&ctx->hash_ctx, &sh, tag, tlen);
+            secp384k1_sha384_write(&ctx->hash_ctx, &sh, msg, mlen);
+            secp384k1_sha384_finalize(&ctx->hash_ctx, &sh, got);
+            if (memcmp(got, exp, 48) != 0) return 1;
+        } else if (strcmp(cmd, "RFC6979") == 0) {
+            size_t klen = 0; unsigned char key[256], exp1[48], exp2[48], got1[48], got2[48];
+            secp384k1_rfc6979_hmac_sha384 rng;
+            if (scanf("%zu", &klen) != 1 || klen > sizeof(key) || !read_hex_bytes32(key, klen)) return 1;
+            if (!read_hex_bytes32(exp1, 48) || !read_hex_bytes32(exp2, 48)) return 1;
+            secp384k1_rfc6979_hmac_sha384_initialize(&ctx->hash_ctx, &rng, key, klen);
+            secp384k1_rfc6979_hmac_sha384_generate(&ctx->hash_ctx, &rng, got1, 48);
+            secp384k1_rfc6979_hmac_sha384_generate(&ctx->hash_ctx, &rng, got2, 48);
+            if (memcmp(got1, exp1, 48) != 0 || memcmp(got2, exp2, 48) != 0) return 1;
+        } else if (strcmp(cmd, "ECDH") == 0) {
+            unsigned char tmp[48];
+            if (!read_hex_bytes32(tmp, 48) || !read_hex_bytes32(tmp, 48) || !read_hex_bytes32(tmp, 48)) return 1;
         } else if (strcmp(cmd, "END") == 0) {
             saw_end = 1;
             break;

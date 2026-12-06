@@ -20,6 +20,7 @@ import Secp384k1.GroupFormulas
 import Secp384k1.ECPP
 import Secp384k1.Encoding
 import Secp384k1.TablesDerHash
+import Secp384k1.Sha384
 
 namespace Secp384k1.DiffHarness
 
@@ -414,6 +415,53 @@ def main : IO UInt32 := do
         let sLow := if sRaw > N_H then N - sRaw else sRaw
         IO.println s!"ECDSA_SV {fmtSc (scOfNat dVal)} {fmtSc (scOfNat kVal)} {fmtSc (scOfNat mVal)} {fmtSc (scOfNat rVal)} {fmtSc (scOfNat sLow)}"
     | _, _ => pure ()
+
+  -- 6. SHA-384, HMAC-SHA-384, Tagged SHA-384, RFC 6979, and ECDH differential vectors
+  let fmtU8 : List UInt8 → String := fun bs => fmtBytes (bs.map UInt8.toNat)
+  let toB48U8 : Nat → List UInt8 := fun x => (Encoding.toB48 x).map Nat.toUInt8
+
+  let sha384Msgs : List (List UInt8) := [
+    [],
+    [0x61, 0x62, 0x63],
+    "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu".toUTF8.toList
+  ]
+  for msg in sha384Msgs do
+    let h := Sha384.sha384Hash msg
+    IO.println s!"SHA384 {msg.length} {if msg.isEmpty then "-" else fmtU8 msg} {fmtU8 h}"
+
+  let hmacCases : List (List UInt8 × List UInt8) := [
+    (List.replicate 20 0x0b, [0x48, 0x69, 0x20, 0x54, 0x68, 0x65, 0x72, 0x65]),
+    (List.replicate 140 0xaa, [0x54, 0x65, 0x73, 0x74, 0x20, 0x4c, 0x6f, 0x6e, 0x67])
+  ]
+  for (key, msg) in hmacCases do
+    let mac := Sha384.hmacSha384 key msg
+    IO.println s!"HMAC384 {key.length} {fmtU8 key} {msg.length} {fmtU8 msg} {fmtU8 mac}"
+
+  let tagBytes : List UInt8 := "BIP0340/challenge".toUTF8.toList
+  let tagMsg : List UInt8 := [0x01, 0x02, 0x03, 0x04]
+  let tagOut := Sha384.taggedSha384 tagBytes tagMsg
+  IO.println s!"TAGGED384 {tagBytes.length} {fmtU8 tagBytes} {tagMsg.length} {fmtU8 tagMsg} {fmtU8 tagOut}"
+
+  let rfcKey : List UInt8 := toB48U8 7 ++ toB48U8 42
+  let st0 := Sha384.rfc6979Init rfcKey
+  let (out1, st1) := Sha384.rfc6979Generate48 st0
+  let (out2, _) := Sha384.rfc6979Generate48 st1
+  IO.println s!"RFC6979 {rfcKey.length} {fmtU8 rfcKey} {fmtU8 out1} {fmtU8 out2}"
+
+  -- ECDH vectors: sk1 * (sk2 * G) hashed with SHA-384(0x02/0x03 || x)
+  let ecdhPairs : List (Nat × Nat) := [
+    (3, 5),
+    (LAMBDA, 7),
+    (N_H, N - 2)
+  ]
+  for (sk1, sk2) in ecdhPairs do
+    let prod := (sk1 * sk2) % N
+    match mulG prod with
+    | some (px, py) =>
+        let prefixByte : UInt8 := if py % 2 == 0 then 0x02 else 0x03
+        let secret := Sha384.sha384Hash (prefixByte :: toB48U8 px)
+        IO.println s!"ECDH {fmtBytes (Encoding.toB48 sk1)} {fmtBytes (Encoding.toB48 sk2)} {fmtU8 secret}"
+    | none => pure ()
 
   IO.println "END"
   return 0

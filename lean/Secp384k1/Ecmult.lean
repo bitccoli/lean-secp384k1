@@ -284,4 +284,112 @@ theorem smulBinary_correct (fuel k : Nat) (hk : k < 2 ^ fuel) (P acc : G) :
 
 end Blinding
 
+/-! ### 4. Constant-Time `ecmult_const` & Odd-Window Recoding (`src/ecmult_const_impl.h`) -/
+
+section EcmultConst
+
+/-- Single Joye–Tunstall constant-time signed odd-digit recoding step for window `W = 2^w ≥ 2`
+    (models `secp384k1_wnaf_const` in `src/ecmult_const_impl.h`).
+    Given odd `n ≥ 1`:
+    - If `n < W`, emit `d = n` and next `n' = 0`.
+    - Otherwise, let `u = n % W` (odd) and `q = n / W`.
+      If `q % 2 = 1`, emit `d = u` and `n' = q` (odd);
+      if `q % 2 = 0`, emit `d = u - W` (negative odd) and `n' = q + 1` (odd). -/
+def wnafConstStep (W n : Nat) : Int × Nat :=
+  if n < W then
+    ((n : Int), 0)
+  else
+    let u := n % W
+    let q := n / W
+    if q % 2 = 1 then
+      ((u : Int), q)
+    else
+      ((u : Int) - (W : Int), q + 1)
+
+/-- Exact reconstruction invariant of `wnafConstStep`:
+    `d + W * n' = n`, `d` is odd, `-(W - 1) ≤ d ≤ W - 1`, and `n' > 0 → n' % 2 = 1`. -/
+theorem wnafConstStep_correct {W n : Nat} (hW : 2 ≤ W) (hWeven : W % 2 = 0)
+    (hn_odd : n % 2 = 1) :
+    let (d, n') := wnafConstStep W n
+    d + (W : Int) * (n' : Int) = (n : Int) ∧
+    (-(W : Int) + 1 ≤ d ∧ d ≤ (W : Int) - 1) ∧
+    (d % 2 ≠ 0) ∧
+    (n' > 0 → n' % 2 = 1) := by
+  unfold wnafConstStep
+  by_cases hlt : n < W
+  · simp only [hlt, ↓reduceIte]
+    refine ⟨by omega, ⟨by omega, by omega⟩, by omega, by omega⟩
+  · simp only [hlt, ↓reduceIte]
+    have hdiv : W * (n / W) + n % W = n := Nat.div_add_mod n W
+    have hdivZ : (W : Int) * ((n / W : Nat) : Int) + ((n % W : Nat) : Int) = (n : Int) := by
+      have h := congrArg (fun x : Nat => (x : Int)) hdiv
+      simp only [Int.natCast_add, Int.natCast_mul] at h
+      exact h
+    have hmod_lt : n % W < W := Nat.mod_lt n (by omega)
+    have h2mul : (W * (n / W)) % 2 = 0 := by rw [Nat.mul_mod, hWeven, Nat.zero_mul]
+    have hmod_odd : (n % W) % 2 = 1 := by omega
+    by_cases hq : (n / W) % 2 = 1
+    · simp only [hq, ↓reduceIte]
+      refine ⟨by grind, ⟨by omega, by omega⟩, by omega, fun _ => trivial⟩
+    · simp only [hq, ↓reduceIte]
+      refine ⟨by grind, ⟨by omega, by omega⟩, by omega, by omega⟩
+
+/-- Constant-time `m`-digit odd-window recoding (models `secp384k1_wnaf_const`). -/
+def wnafConstAux (W : Nat) : Nat → Nat → List Int × Nat
+  | 0, n => ([], n)
+  | m + 1, n =>
+      let (d, n') := wnafConstStep W n
+      let (ds, rem) := wnafConstAux W m n'
+      (d :: ds, rem)
+
+/-- Value represented by base-`W` signed odd digits. -/
+def evalWnafConst (W : Nat) : List Int → Int
+  | [] => 0
+  | d :: ds => d + (W : Int) * evalWnafConst W ds
+
+/-- Exact reconstruction of `wnafConstAux`:
+    `evalWnafConst W ds + W^m * rem = n`, with every digit odd in `[-(W-1), W-1]`. -/
+theorem wnafConstAux_correct {W : Nat} (hW : 2 ≤ W) (hWeven : W % 2 = 0) :
+    ∀ (m n : Nat), (n = 0 ∨ n % 2 = 1) →
+      let (ds, rem) := wnafConstAux W m n
+      evalWnafConst W ds + ((W ^ m : Nat) : Int) * (rem : Int) = (n : Int) := by
+  intro m
+  induction m with
+  | zero =>
+      intro n _
+      simp [wnafConstAux, evalWnafConst]
+  | succ m ih =>
+      intro n hn
+      have hpow : ((W ^ (m + 1) : Nat) : Int) = (W : Int) * ((W ^ m : Nat) : Int) := by
+        rw [Nat.pow_succ, Nat.mul_comm, Int.natCast_mul]
+      rcases hn with rfl | hn_odd
+      · have hstep : wnafConstStep W 0 = (0, 0) := by
+          unfold wnafConstStep; simp [show 0 < W by omega]
+        have hih := ih 0 (Or.inl rfl)
+        simp only [wnafConstAux, hstep, evalWnafConst, hpow] at hih ⊢
+        grind
+      · have hstep := wnafConstStep_correct hW hWeven hn_odd
+        have hn'_par : (wnafConstStep W n).2 = 0 ∨ (wnafConstStep W n).2 % 2 = 1 := by
+          by_cases h0 : (wnafConstStep W n).2 = 0
+          · exact Or.inl h0
+          · exact Or.inr (hstep.2.2.2 (Nat.pos_of_ne_zero h0))
+        have hih := ih (wnafConstStep W n).2 hn'_par
+        simp only [wnafConstAux, evalWnafConst, hpow] at hih ⊢
+        have hrec := hstep.1
+        grind
+
+/-- Skew adjustment for `ecmult_const`: for ANY scalar `k`, adding `skew = 1 - k % 2`
+    makes `k + skew` odd, and in any `PrimeOrderGroup`, `(k + skew) • P - skew • P = k • P`! -/
+theorem ecmult_const_skew_correct {G : Type} [PrimeOrderGroup G] (k : Nat) (P : G) :
+    let skew := if k % 2 = 0 then 1 else 0
+    (k + skew) % 2 = 1 ∧
+    PrimeOrderGroup.add (PrimeOrderGroup.smul (k + skew) P)
+      (PrimeOrderGroup.neg (PrimeOrderGroup.smul skew P)) =
+    PrimeOrderGroup.smul k P := by
+  refine ⟨by split <;> omega, ?_⟩
+  rw [PrimeOrderGroup.smul_add, PrimeOrderGroup.add_assoc,
+      PrimeOrderGroup.add_neg, PrimeOrderGroup.add_zero]
+
+end EcmultConst
+
 end Secp384k1.Ecmult

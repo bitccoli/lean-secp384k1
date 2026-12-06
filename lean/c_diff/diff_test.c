@@ -86,10 +86,10 @@ static void check_sc_eq(const char *tag, long idx, const secp384k1_scalar *got, 
 }
 
 static int read_hex_bytes(unsigned char *out, size_t n) {
-    char buf[256];
+    char buf[1024];
     size_t i;
     if (n * 2 >= sizeof(buf)) return 0;
-    if (scanf("%255s", buf) != 1 || strlen(buf) != n * 2) return 0;
+    if (scanf("%1023s", buf) != 1 || strlen(buf) != n * 2) return 0;
     for (i = 0; i < n; i++) {
         unsigned int byte = 0;
         if (sscanf(buf + 2 * i, "%02x", &byte) != 1) return 0;
@@ -105,6 +105,7 @@ int main(void) {
     long n_sc_flags = 0, n_sc_add = 0, n_sc_neg = 0, n_sc_half = 0, n_sc_mul = 0, n_sc_split = 0, n_sc_inv = 0;
     long n_grp_dbl = 0, n_grp_add = 0, n_grp_add_ge = 0, n_grp_add_ge_ct = 0, n_fe_sqrt = 0;
     long n_b48 = 0, n_der = 0, n_ecmult = 0, n_ecdsa = 0;
+    long n_hash = 0, n_ecdh = 0, n_mods = 0;
     secp384k1_context *ctx = secp384k1_context_create(SECP384K1_CONTEXT_NONE);
     int saw_end = 0;
     if (!ctx) return 1;
@@ -396,6 +397,13 @@ int main(void) {
             if (memcmp(gx, ex, 48) != 0 || memcmp(gy, ey, 48) != 0) {
                 fprintf(stderr, "MISMATCH ECMULT #%ld\n", n_ecmult); return 1;
             }
+            /* Also test constant-time ecmult_const_ge on G */
+            secp384k1_ecmult_const_ge(&ga2, &secp384k1_ge_const_g, &k);
+            secp384k1_fe_normalize(&ga2.x); secp384k1_fe_normalize(&ga2.y);
+            secp384k1_fe_get_b48(gx, &ga2.x); secp384k1_fe_get_b48(gy, &ga2.y);
+            if (memcmp(gx, ex, 48) != 0 || memcmp(gy, ey, 48) != 0) {
+                fprintf(stderr, "MISMATCH ECMULT_CONST #%ld\n", n_ecmult); return 1;
+            }
             n_ecmult++;
         } else if (strcmp(cmd, "ECDSA_SV") == 0) {
             secp384k1_scalar d, k, m, exp_r, exp_s, got_r, got_s;
@@ -413,6 +421,104 @@ int main(void) {
                 fprintf(stderr, "FAIL ECDSA_VERIFY #%ld\n", n_ecdsa); return 1;
             }
             n_ecdsa++;
+        } else if (strcmp(cmd, "SHA384") == 0) {
+            size_t mlen = 0;
+            unsigned char msg[256], exp[48], got[48];
+            char dash[4];
+            secp384k1_sha384 sh;
+            if (scanf("%zu", &mlen) != 1 || mlen > sizeof(msg)) return 1;
+            if (mlen == 0) {
+                if (scanf("%3s", dash) != 1) return 1;
+            } else {
+                if (!read_hex_bytes(msg, mlen)) return 1;
+            }
+            if (!read_hex_bytes(exp, 48)) return 1;
+            secp384k1_sha384_initialize(&sh);
+            secp384k1_sha384_write(&ctx->hash_ctx, &sh, msg, mlen);
+            secp384k1_sha384_finalize(&ctx->hash_ctx, &sh, got);
+            if (memcmp(got, exp, 48) != 0) { fprintf(stderr, "MISMATCH SHA384 #%ld\n", n_hash); return 1; }
+            n_hash++;
+        } else if (strcmp(cmd, "HMAC384") == 0) {
+            size_t klen = 0, mlen = 0;
+            unsigned char key[256], msg[256], exp[48], got[48];
+            secp384k1_hmac_sha384 hm;
+            if (scanf("%zu", &klen) != 1 || klen > sizeof(key) || !read_hex_bytes(key, klen)) return 1;
+            if (scanf("%zu", &mlen) != 1 || mlen > sizeof(msg) || !read_hex_bytes(msg, mlen)) return 1;
+            if (!read_hex_bytes(exp, 48)) return 1;
+            secp384k1_hmac_sha384_initialize(&ctx->hash_ctx, &hm, key, klen);
+            secp384k1_hmac_sha384_write(&ctx->hash_ctx, &hm, msg, mlen);
+            secp384k1_hmac_sha384_finalize(&ctx->hash_ctx, &hm, got);
+            if (memcmp(got, exp, 48) != 0) { fprintf(stderr, "MISMATCH HMAC384 #%ld\n", n_hash); return 1; }
+            n_hash++;
+        } else if (strcmp(cmd, "TAGGED384") == 0) {
+            size_t tlen = 0, mlen = 0;
+            unsigned char tag[128], msg[256], exp[48], got[48];
+            secp384k1_sha384 sh;
+            if (scanf("%zu", &tlen) != 1 || tlen > sizeof(tag) || !read_hex_bytes(tag, tlen)) return 1;
+            if (scanf("%zu", &mlen) != 1 || mlen > sizeof(msg) || !read_hex_bytes(msg, mlen)) return 1;
+            if (!read_hex_bytes(exp, 48)) return 1;
+            secp384k1_sha384_initialize_tagged(&ctx->hash_ctx, &sh, tag, tlen);
+            secp384k1_sha384_write(&ctx->hash_ctx, &sh, msg, mlen);
+            secp384k1_sha384_finalize(&ctx->hash_ctx, &sh, got);
+            if (memcmp(got, exp, 48) != 0) { fprintf(stderr, "MISMATCH TAGGED384 #%ld\n", n_hash); return 1; }
+            n_hash++;
+        } else if (strcmp(cmd, "RFC6979") == 0) {
+            size_t klen = 0;
+            unsigned char key[256], exp1[48], exp2[48], got1[48], got2[48];
+            secp384k1_rfc6979_hmac_sha384 rng;
+            if (scanf("%zu", &klen) != 1 || klen > sizeof(key) || !read_hex_bytes(key, klen)) return 1;
+            if (!read_hex_bytes(exp1, 48) || !read_hex_bytes(exp2, 48)) return 1;
+            secp384k1_rfc6979_hmac_sha384_initialize(&ctx->hash_ctx, &rng, key, klen);
+            secp384k1_rfc6979_hmac_sha384_generate(&ctx->hash_ctx, &rng, got1, 48);
+            secp384k1_rfc6979_hmac_sha384_generate(&ctx->hash_ctx, &rng, got2, 48);
+            if (memcmp(got1, exp1, 48) != 0 || memcmp(got2, exp2, 48) != 0) {
+                fprintf(stderr, "MISMATCH RFC6979 #%ld\n", n_hash); return 1;
+            }
+            n_hash++;
+        } else if (strcmp(cmd, "ECDH") == 0) {
+            unsigned char sk1[48], sk2[48], exp[48], out1[48], out2[48];
+            secp384k1_pubkey pk1, pk2;
+            if (!read_hex_bytes(sk1, 48) || !read_hex_bytes(sk2, 48) || !read_hex_bytes(exp, 48)) return 1;
+            if (!secp384k1_ec_pubkey_create(ctx, &pk1, sk1) ||
+                !secp384k1_ec_pubkey_create(ctx, &pk2, sk2)) return 1;
+            if (!secp384k1_ecdh(ctx, out1, &pk2, sk1, NULL, NULL) ||
+                !secp384k1_ecdh(ctx, out2, &pk1, sk2, NULL, NULL)) return 1;
+            if (memcmp(out1, exp, 48) != 0 || memcmp(out2, exp, 48) != 0) {
+                fprintf(stderr, "MISMATCH ECDH #%ld\n", n_ecdh); return 1;
+            }
+            n_ecdh++;
+            /* Also exercise RECOVERY, SCHNORRSIG+EXTRAKEYS, and ELLSWIFT on sk1 */
+            {
+                unsigned char msg48[48], aux48[48], sig96[96], ell96[96];
+                secp384k1_ecdsa_recoverable_signature rsig;
+                secp384k1_pubkey rec_pk, ell_pk;
+                secp384k1_keypair kp;
+                secp384k1_xonly_pubkey xpk;
+                memcpy(msg48, exp, 48);
+                memcpy(aux48, sk2, 48);
+                if (!secp384k1_ecdsa_sign_recoverable(ctx, &rsig, msg48, sk1, NULL, NULL)) return 1;
+                if (!secp384k1_ecdsa_recover(ctx, &rec_pk, &rsig, msg48)) return 1;
+                if (secp384k1_ec_pubkey_cmp(ctx, &rec_pk, &pk1) != 0) {
+                    fprintf(stderr, "MISMATCH RECOVERY #%ld\n", n_mods); return 1;
+                }
+                if (!secp384k1_keypair_create(ctx, &kp, sk1)) return 1;
+                if (!secp384k1_keypair_xonly_pub(ctx, &xpk, NULL, &kp)) return 1;
+                if (!secp384k1_schnorrsig_sign48(ctx, sig96, msg48, &kp, aux48)) return 1;
+                if (!secp384k1_schnorrsig_verify(ctx, sig96, msg48, 48, &xpk)) {
+                    fprintf(stderr, "MISMATCH SCHNORRSIG #%ld\n", n_mods); return 1;
+                }
+                if (!secp384k1_ellswift_create(ctx, ell96, sk1, aux48)) return 1;
+                if (!secp384k1_ellswift_decode(ctx, &ell_pk, ell96)) return 1;
+                if (secp384k1_ec_pubkey_cmp(ctx, &ell_pk, &pk1) != 0) {
+                    /* ellswift_decode may negate y; x-only must match */
+                    secp384k1_xonly_pubkey xell;
+                    if (!secp384k1_xonly_pubkey_from_pubkey(ctx, &xell, NULL, &ell_pk)) return 1;
+                    if (secp384k1_xonly_pubkey_cmp(ctx, &xell, &xpk) != 0) {
+                        fprintf(stderr, "MISMATCH ELLSWIFT #%ld\n", n_mods); return 1;
+                    }
+                }
+                n_mods++;
+            }
         } else if (strcmp(cmd, "END") == 0) {
             saw_end = 1;
             break;
@@ -436,7 +542,9 @@ int main(void) {
            n_sc_flags, n_sc_add, n_sc_neg, n_sc_half, n_sc_mul, n_sc_inv, n_sc_split);
     printf("  group Jacobian: double=%ld add_var=%ld add_ge_var=%ld add_ge_ct=%ld\n",
            n_grp_dbl, n_grp_add, n_grp_add_ge, n_grp_add_ge_ct);
-    printf("  enc/protocols:  b48=%ld der_sig=%ld ecmult_gen+ecmult=%ld ecdsa_sign+verify=%ld\n",
+    printf("  enc/protocols:  b48=%ld der_sig=%ld ecmult_gen+ecmult+const=%ld ecdsa_sign+verify=%ld\n",
            n_b48, n_der, n_ecmult, n_ecdsa);
+    printf("  hash/modules:   sha384+hmac+tag+rfc6979=%ld ecdh=%ld recovery+schnorr+ellswift=%ld\n",
+           n_hash, n_ecdh, n_mods);
     return 0;
 }
