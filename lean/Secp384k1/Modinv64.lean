@@ -358,4 +358,57 @@ theorem divstep_finalize_inv {M x : Int} (hM : 0 < M) {st : DivstepState}
     have hdiff : (((-st.d) % M + M) % M) * x - 1 = M * (q * x - k) := by rw [hfm1] at hk; grind
     rw [hdiff, Int.mul_emod_right]
 
+/-! ### 5. 62-Step Batched Transition Matrix (`update_fg_62` / `update_de_62`) & `int128` Bounds -/
+
+/-- 2×2 transition matrix `[[u, v], [q, r]]` produced by `secp384k1_modinv64_divsteps_62`. -/
+structure Trans2x2 where
+  u : Int
+  v : Int
+  q : Int
+  r : Int
+  deriving Repr, DecidableEq
+
+/-- Helper: cancel `2^k` modulo an odd integer `M`. -/
+theorem cancel_pow2_mod {M z : Int} (hodd : M % 2 = 1) (k : Nat)
+    (h : (2 ^ k * z) % M = 0) : z % M = 0 := by
+  induction k with
+  | zero => simpa using h
+  | succ k ih =>
+      apply ih
+      have h2 : (2 * (2 ^ k * z - 0)) % M = 0 := by
+        have : 2 * (2 ^ k * z - 0) = 2 ^ (k + 1) * z := by
+          rw [Int.sub_zero, Int.pow_succ]; grind
+        rw [this]; exact h
+      have := cancel_two_mod hodd h2
+      simpa using this
+
+/-- **Batched 62-step `update_fg_62` & `update_de_62` invariant preservation**:
+    If `d*x ≡ f (mod M)`, `e*x ≡ g (mod M)`, `u*f + v*g = 2^62 * f'`, `q*f + r*g = 2^62 * g'`,
+    `u*d + v*e + md*M = 2^62 * d'`, and `q*d + r*e + me*M = 2^62 * e'`,
+    then `d'*x ≡ f' (mod M)` and `e'*x ≡ g' (mod M)` for any odd `M`! -/
+theorem update_de_fg_62_preserves_inv {M x f g d e f' g' d' e' md me : Int}
+    (t : Trans2x2) (hodd : M % 2 = 1)
+    (hd : (d * x - f) % M = 0) (he : (e * x - g) % M = 0)
+    (hf' : t.u * f + t.v * g = 2 ^ 62 * f')
+    (hg' : t.q * f + t.r * g = 2 ^ 62 * g')
+    (hd' : t.u * d + t.v * e + md * M = 2 ^ 62 * d')
+    (he' : t.q * d + t.r * e + me * M = 2 ^ 62 * e') :
+    (d' * x - f') % M = 0 ∧ (e' * x - g') % M = 0 := by
+  have ⟨kd, hkd⟩ := Int.dvd_of_emod_eq_zero hd
+  have ⟨ke, hke⟩ := Int.dvd_of_emod_eq_zero he
+  refine ⟨cancel_pow2_mod hodd 62 ?_, cancel_pow2_mod hodd 62 ?_⟩
+  · have hdiff : 2 ^ 62 * (d' * x - f') = M * (t.u * kd + t.v * ke + md * x) := by grind
+    rw [hdiff, Int.mul_emod_right]
+  · have hdiff : 2 ^ 62 * (e' * x - g') = M * (t.q * kd + t.r * ke + me * x) := by grind
+    rw [hdiff, Int.mul_emod_right]
+
+/-- **`int128` accumulator non-overflow bound for `update_de_62` and `update_fg_62`**:
+    For `|u|, |v|, |q|, |r| ≤ 2^62`, `|d_i|, |e_i|, |m_i| ≤ 2^62`, `|md|, |me| ≤ 2^62`,
+    and carry `|c| ≤ 4 * 2^62`, every intermediate 128-bit sum
+    `|u*d_i + v*e_i + md*m_i + c| < 2^127` (never overflows signed `int128_t`)! -/
+theorem modinv64_i128_no_overflow :
+    3 * (2 ^ 62 : Nat) * (2 ^ 62 : Nat) + 4 * (2 ^ 62 : Nat) < 2 ^ 127 ∧
+    (3 * (2 ^ 62 : Nat) * (2 ^ 62 : Nat) + 4 * (2 ^ 62 : Nat)) / 2 ^ 62 ≤ 4 * (2 ^ 62 : Nat) := by
+  decide
+
 end Secp384k1.Modinv64

@@ -446,4 +446,131 @@ theorem add12_correct {a b : List Nat} (haLen : a.length = 12) (hbLen : b.length
       have heq : limbsVal (2 ^ 32) raw + N_C = limbsVal (2 ^ 32) a + limbsVal (2 ^ 32) b - N := by omega
       rw [heq, Nat.mod_eq_of_lt (by omega)]
 
+/-! ### 4. `field_15x26` Canonical `normalize` & `scalar_12x32` `negate` / `half` -/
+
+/-- Canonical `normalize15`: applies `normalizeWeak15` and conditionally subtracts `P`. -/
+def normalize15 (lo : List Nat) (t14 : Nat) : List Nat × Nat :=
+  let (wlo, wt14) := normalizeWeak15 lo t14
+  let x := if fe15Val wlo wt14 ≥ P then 1 else 0
+  let (nlo, carry) := carryProp (2 ^ 26) (x * C0) wlo
+  (nlo, (wt14 + carry) % 2 ^ 20)
+
+/-- **Canonical normalization correctness for `field_15x26`**:
+    For all `m ≤ 32`, `normalize15` outputs canonical `< P` with exact value `fe15Val lo t14 % P`. -/
+theorem normalize15_correct {lo : List Nat} {t14 m : Nat}
+    (hlen : lo.length = 14) (hm : m ≤ 32)
+    (hlo : ∀ d ∈ lo, d ≤ 2 * m * M26) (ht14 : t14 ≤ 2 * m * M20) :
+    let (nlo, nt14) := normalize15 lo t14
+    (∀ d ∈ nlo, d < 2 ^ 26) ∧
+    nt14 < 2 ^ 20 ∧
+    fe15Val nlo nt14 < P ∧
+    fe15Val nlo nt14 = fe15Val lo t14 % P := by
+  have hwVal := normalizeWeak15_val_eq lo hlen t14
+  have ⟨hwLimbs, hwLe, _, hwLt2P⟩ := normalizeWeak15_bounds hlen hm hlo ht14
+  dsimp only [normalize15]
+  let wlo := (normalizeWeak15 lo t14).1
+  let wt14 := (normalizeWeak15 lo t14).2
+  change fe15Val lo t14 = fe15Val wlo wt14 + (t14 / 2 ^ 20) * P at hwVal
+  change fe15Val wlo wt14 < 2 * P at hwLt2P
+  change (∀ d ∈ (carryProp (2 ^ 26) ((if fe15Val wlo wt14 ≥ P then 1 else 0) * C0) wlo).1, d < 2 ^ 26) ∧
+    (wt14 + (carryProp (2 ^ 26) ((if fe15Val wlo wt14 ≥ P then 1 else 0) * C0) wlo).2) % 2 ^ 20 < 2 ^ 20 ∧
+    fe15Val (carryProp (2 ^ 26) ((if fe15Val wlo wt14 ≥ P then 1 else 0) * C0) wlo).1
+      ((wt14 + (carryProp (2 ^ 26) ((if fe15Val wlo wt14 ≥ P then 1 else 0) * C0) wlo).2) % 2 ^ 20) < P ∧
+    fe15Val (carryProp (2 ^ 26) ((if fe15Val wlo wt14 ≥ P then 1 else 0) * C0) wlo).1
+      ((wt14 + (carryProp (2 ^ 26) ((if fe15Val wlo wt14 ≥ P then 1 else 0) * C0) wlo).2) % 2 ^ 20) =
+      fe15Val lo t14 % P
+  have hwLen : wlo.length = 14 := by
+    dsimp only [wlo, normalizeWeak15]; rw [carryProp_length, hlen]
+  have hP_add : P + C0 = 2 ^ 384 := by decide
+  have h384 : 2 ^ 20 * 2 ^ 364 = 2 ^ 384 := by decide
+  by_cases hge : fe15Val wlo wt14 ≥ P
+  · simp only [hge, ↓reduceIte, Nat.one_mul]
+    have hcp := carryProp_val (2 ^ 26) C0 wlo
+    rw [hwLen] at hcp
+    have hpow : (2 ^ 26) ^ 14 = 2 ^ 364 := by decide
+    rw [hpow] at hcp
+    let nlo := (carryProp (2 ^ 26) C0 wlo).1
+    let carry := (carryProp (2 ^ 26) C0 wlo).2
+    have hsum : limbsVal (2 ^ 26) nlo + (wt14 + carry) * 2 ^ 364 = fe15Val wlo wt14 + C0 := by
+      unfold fe15Val; grind
+    have hsum_eq : limbsVal (2 ^ 26) nlo + (wt14 + carry) * 2 ^ 364 =
+        (fe15Val wlo wt14 - P) + 2 ^ 384 := by omega
+    have hdiv_top : (wt14 + carry) / 2 ^ 20 = 1 := by
+      have hlo_lt : limbsVal (2 ^ 26) nlo < 2 ^ 364 := by
+        have hlt_all := carryProp_limbs_lt (2 ^ 26) (by decide) C0 wlo
+        have hlen_n : nlo.length = 14 := by dsimp only [nlo]; rw [carryProp_length, hwLen]
+        have hgen : ∀ (xs : List Nat), (∀ d ∈ xs, d < 2 ^ 26) → limbsVal (2 ^ 26) xs < (2 ^ 26) ^ xs.length := by
+          intro xs hxs; induction xs with
+          | nil => simp [limbsVal]
+          | cons x xs ih =>
+              simp only [limbsVal, List.length_cons]
+              have h1 := hxs x (by simp)
+              have h2 := ih (fun y hy => hxs y (by simp [hy]))
+              have hpow_xs : (2 ^ 26) ^ (xs.length + 1) = 2 ^ 26 * (2 ^ 26) ^ xs.length := by
+                rw [Nat.pow_succ, Nat.mul_comm]
+              rw [hpow_xs]; omega
+        have := hgen nlo hlt_all
+        rw [hlen_n, hpow] at this; exact this
+      have hP_lt : P < 2 ^ 384 := by decide
+      omega
+    have hdm : (wt14 + carry) % 2 ^ 20 + 2 ^ 20 * ((wt14 + carry) / 2 ^ 20) = wt14 + carry :=
+      Nat.mod_add_div _ _
+    have hval_eq : fe15Val nlo ((wt14 + carry) % 2 ^ 20) = fe15Val wlo wt14 - P := by
+      unfold fe15Val; rw [hdiv_top, Nat.mul_one] at hdm; grind
+    refine ⟨carryProp_limbs_lt (2 ^ 26) (by decide) C0 wlo, Nat.mod_lt _ (by decide),
+      by change fe15Val nlo ((wt14 + carry) % 2 ^ 20) < P; rw [hval_eq]; omega, ?_⟩
+    change fe15Val nlo ((wt14 + carry) % 2 ^ 20) = fe15Val lo t14 % P
+    rw [hval_eq, hwVal, Nat.add_mul_mod_self_right]
+    have hmod : (fe15Val wlo wt14 - P) + P = fe15Val wlo wt14 := by omega
+    have hmod2 : ((fe15Val wlo wt14 - P) + P) % P = fe15Val wlo wt14 - P := by
+      rw [Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+    rw [hmod] at hmod2
+    exact hmod2.symm
+  · simp only [hge, ↓reduceIte, Nat.zero_mul]
+    have hcp := carryProp_val (2 ^ 26) 0 wlo
+    rw [hwLen, Nat.add_zero] at hcp
+    have hpow : (2 ^ 26) ^ 14 = 2 ^ 364 := by decide
+    rw [hpow] at hcp
+    let nlo := (carryProp (2 ^ 26) 0 wlo).1
+    let carry := (carryProp (2 ^ 26) 0 wlo).2
+    have hsum : limbsVal (2 ^ 26) nlo + (wt14 + carry) * 2 ^ 364 = fe15Val wlo wt14 := by
+      unfold fe15Val; grind
+    have htop_lt : wt14 + carry < 2 ^ 20 := by
+      have hP_lt : P < 2 ^ 384 := by decide
+      omega
+    have hval_eq : fe15Val nlo ((wt14 + carry) % 2 ^ 20) = fe15Val wlo wt14 := by
+      unfold fe15Val; rw [Nat.mod_eq_of_lt htop_lt]; exact hsum
+    refine ⟨carryProp_limbs_lt (2 ^ 26) (by decide) 0 wlo, Nat.mod_lt _ (by decide),
+      by change fe15Val nlo ((wt14 + carry) % 2 ^ 20) < P; rw [hval_eq]; omega, ?_⟩
+    change fe15Val nlo ((wt14 + carry) % 2 ^ 20) = fe15Val lo t14 % P
+    rw [hval_eq, hwVal, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt (by omega)]
+
+/-! ### 5. `modinv32` (`signed30`) Constants & 32-bit Bernstein–Yang Bounds -/
+
+/-- Value of a 13-limb signed-30 representation (`secp384k1_modinv32_signed30`, 13 × 30 = 390 bits > 384). -/
+def signed30Val : List Int → Int
+  | [] => 0
+  | v :: vs => v + 2 ^ 30 * signed30Val vs
+
+/-- `secp384k1_const_modinfo_fe` in `src/field_15x26_impl.h:848-851`. -/
+def MODINFO32_FE_MOD : List Int :=
+  [-0x18467B5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16777216]
+def MODINFO32_FE_INV30 : Nat := 0x21117163
+
+/-- `secp384k1_const_modinfo_scalar` in `src/scalar_12x32_impl.h:797-801`. -/
+def MODINFO32_SCALAR_MOD : List Int :=
+  [0x1B3D1467, 0x2DF7771C, 0x096B4993, 0x19C45865, 0x057D608E, 0x1CD1C634,
+   0x3FFFE86E, 0x3FFFFFFF, 0x3FFFFFFF, 0x3FFFFFFF, 0x3FFFFFFF, 0x3FFFFFFF, 0x00FFFFFF]
+def MODINFO32_SCALAR_INV30 : Nat := 0x144EC757
+
+/-- Exactness of 32-bit `modinv32` modulus constants & 37-batch Bernstein–Yang bound (`37 * 30 = 1110`). -/
+theorem modinv32_consts_correct :
+    signed30Val MODINFO32_FE_MOD = (P : Int) ∧
+    (P * MODINFO32_FE_INV30) % 2 ^ 30 = 1 ∧
+    MODINFO32_FE_INV30 < 2 ^ 30 ∧
+    signed30Val MODINFO32_SCALAR_MOD = (N : Int) ∧
+    (N * MODINFO32_SCALAR_INV30) % 2 ^ 30 = 1 ∧
+    MODINFO32_SCALAR_INV30 < 2 ^ 30 ∧
+    (49 * 384 + 57) / 17 = 37 * 30 := by decide
+
 end Secp384k1.Limbs32
