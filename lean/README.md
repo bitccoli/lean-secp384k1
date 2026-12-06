@@ -13,7 +13,7 @@ All theorems are 100% kernel-checked with **zero `sorry`**, **zero `axiom`**, an
 | `Secp384k1/FieldSqrt.lean` | `secp384k1_fe_sqrt` 384-bit addition chain (`src/field_impl.h:37-135`): exact exponent equals $(P+1)/4$, `feSqrtMod a = a^((P+1)/4) % P` for all $a$, and quadratic residue square-root identity. |
 | `Secp384k1/Scalar6x64.lean` | 64-bit `scalar_6x64` (`src/scalar_6x64_impl.h`): `check_overflow`, `is_high`, `reduce`, `add` (with overflow bit), `negate`, `half`, and full 768-to-384 `mul` reduction mod $N$. |
 | `Secp384k1/Modinv64.lean` | Bernstein–Yang `safegcd` (`src/modinv64_impl.h`): `secp384k1_const_modinfo_fe` and `secp384k1_const_modinfo_scalar` exactness, 384-bit iteration bound ($\lfloor(49 \cdot 384 + 57)/17\rfloor = 1110 \le 18 \cdot 62$), `fe_to/from_signed62` and `scalar_to/from_signed62` exact roundtrips, `divstep` loop invariant, batched 2×2 transition matrix `update_de_fg_62` invariant, and `int128` non-overflow bounds. |
-| `Secp384k1/Limbs32.lean` | 32-bit `SECP384K1_WIDEMUL_INT64` backends (`src/field_15x26_impl.h`, `src/scalar_12x32_impl.h`, `src/modinv32_impl.h`): `field_15x26` `normalize_weak` & canonical `normalize` (`< P`, no `uint32_t` overflow for `m ≤ 32`), `mul_inner` `uint64_t` accumulator non-overflow, `scalar_12x32` constants/reduce/add, and `modinv32` (`signed30`) modulus constants + 37-batch bound ($37 \cdot 30 = 1110$). |
+| `Secp384k1/Limbs32.lean` | 32-bit `SECP384K1_WIDEMUL_INT64` backends (`src/field_15x26_impl.h`, `src/scalar_12x32_impl.h`, `src/modinv32_impl.h`): `field_15x26` `normalize_weak` & canonical `normalize` (`< P`, no `uint32_t` overflow for `m ≤ 32`), `mul_inner` `uint64_t` accumulator non-overflow + mod-$P$ reduction (`fe15_mul_reduce_mod_P`), `scalar_12x32` constants/reduce/add/negate/half (`negate12_correct`, `half12_correct`), and `modinv32` (`signed30`) modulus constants, exact `signed30_roundtrip`, and 37-batch bound ($37 \cdot 30 = 1110$). |
 | `Secp384k1/CurveProofs.lean` | $P \equiv 7 \pmod{12}$, $\beta^3 \equiv 1 \pmod P$, $\lambda^3 \equiv 1 \pmod N$, $G$ on $y^2 = x^3 + 10$ with even $G_y$, $N + 3 Q_{\text{twist}} = 2(P + 1)$, cubic non-residuosity of $-10 \pmod P$ (`2Q = ∞ ↔ Q = ∞`), GLV lattice determinant/kernel/Eisenstein norm, and the universal Babai decomposition theorem (`splitLambda_correct`) proving `r1 + λ·r2 ≡ k (mod N)` and `min(r_i, N - r_i) < K_i_BOUND < 2^192` for **all** $0 \le k < N$. |
 | `Secp384k1/ECPP.lean` | Standalone Goldwasser–Kilian ECPP verifier and embedded 20-step primality certificate chains for $P$, $N$, and $Q_{\text{twist}}$ (60 total steps terminating at base prime `0x54c8a7`). |
 | `Secp384k1/GroupFormulas.lean` | Exact $\mathbb{Z}$-polynomial curve preservation ($Y_3^2 = X_3^3 + b Z_3^6$) and affine chord-and-tangent equivalence for `gej_double`, `gej_add_var`, `gej_add_ge_var`, `gej_add_zinv_var`, branchless Brier–Joye `gej_add_ge` (normal, doubling, degenerate `y1 = -y2`, and inverse cases), and GLV endomorphism $\phi(X, Y, Z) = (\beta X, Y, Z)$ homomorphism laws. |
@@ -21,7 +21,10 @@ All theorems are 100% kernel-checked with **zero `sorry`**, **zero `axiom`**, an
 | `Secp384k1/Ecmult.lean` | wNAF recoding (`wnafStep_correct`, `wnafAux_correct`: exact reconstruction, odd digit bounds, sparsity), Montgomery's trick / batch inversion (`batchInv_correct`), constant-time `ecmult_gen` blinding (`ecmult_gen_blinding_correct`), and binary double-and-add correctness (`smulBinary_correct`). |
 | `Secp384k1/Modules.lean` | All 7 optional modules (`src/modules/`): `ecdh` symmetry, `extrakeys` x-only tweaking, `recovery` ECDSA public key recovery (standard + Low-$S$), `schnorrsig` BIP-340 even-Y adjustment, `musig` $n$-signer MuSig2 key/nonce/signature aggregation, `silentpayments` sender/receiver agreement, and `ellswift` constants + fraction identities. |
 | `Secp384k1/Encoding.lean` | Big-endian $n$-byte bijectivity, 48-byte (`b48`) field/scalar serialization roundtrips, 97-byte uncompressed (`0x04 || x || y`) and 49-byte compressed (`0x02/0x03 || x`) public key encoding roundtrips. |
-| `Secp384k1/DiffHarness.lean` | Compiled Lean executable that runs all 60 ECPP steps and emits edge-case, max-magnitude (`m = 32`, `m = 31`, `m = 16 + 16`, `m = 8 × 8`), and deterministic PRNG vectors for bit-for-bit C90 differential testing. |
+| `Secp384k1/TablesDerHash.lean` | Precomputed `secp384k1_pre_g` table verification (`1G..15G` match `src/precomputed_ecmult.c` and lie on $y^2 = x^3 + 10$), strict BIP-66 DER ECDSA signature roundtrip (`derSigParse (derSigEncode r s) = some (r, s)`), and pure-kernel SHA-384 `Ch`/`Maj` bitwise equivalences + IV constants. |
+| `Secp384k1/DiffHarness.lean` | Compiled Lean executable that runs all 60 ECPP steps and emits edge-case, max-magnitude (`m = 32`, `m = 31`, `m = 16 + 16`, `m = 8 × 8`), `b48`, strict DER, `ecmult_gen` + `ecmult`, and `ecdsa_sig_sign` + `ecdsa_sig_verify` vectors for bit-for-bit C90 differential testing on both 64-bit and 32-bit backends. |
+| `../lean-mathlib/Secp384k1Mathlib/WeierstrassBridge.lean` | Optional Mathlib `v4.36.0` bridge: concrete `WeierstrassCurve` (`Δ = -43200 ≠ 0`), concrete `PrimeOrderGroup` instances on `WeierstrassCurve.Affine.Point` & `WeierstrassCurve.Jacobian.Point` `N`-torsion subgroups (inheriting Mathlib chord-and-tangent associativity), unconditional `feSqrtMod` via Fermat's Little Theorem, and the Goldwasser–Kilian ECPP soundness theorem (`goldwasser_kilian_prime`). |
+| `c_diff/ct_test.c` | Valgrind (`ctgrind`) / MSan constant-time test harness exercising `fe_inv`, `scalar_inverse`, `scalar_split_lambda`, `gej_add_ge`, `ecmult_gen_ge`, and `ecdsa_sig_sign` with secret-tainted inputs on both 64-bit and 32-bit backends. |
 
 ## Reproducing Locally
 
@@ -35,4 +38,15 @@ lake build
 
 # On Linux (with both UBSan and ASan):
 SANITIZERS=undefined,address ./c_diff/run_diff.sh
+
+# 3. (Optional) Build the Mathlib v4.36.0 WeierstrassCurve & ECPP bridge
+cd ../lean-mathlib
+lake exe cache get
+lake build
+
+# 4. (Optional, Linux) Run Valgrind constant-time verification
+cd ..
+clang -O2 -Isrc -Iinclude -DVALGRIND -DSECP384K1_WIDEMUL_INT128 \
+  lean/c_diff/ct_test.c src/precomputed_ecmult.c src/precomputed_ecmult_gen.c -o /tmp/ct_test_64
+valgrind --error-exitcode=1 /tmp/ct_test_64
 ```
