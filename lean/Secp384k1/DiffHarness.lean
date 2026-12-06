@@ -14,6 +14,7 @@ import Secp384k1.Params
 import Secp384k1.Field8x52
 import Secp384k1.FieldSqrt
 import Secp384k1.Scalar6x64
+import Secp384k1.Modinv64
 import Secp384k1.CurveProofs
 import Secp384k1.GroupFormulas
 import Secp384k1.ECPP
@@ -336,6 +337,32 @@ def main : IO UInt32 := do
     let aInfBit := if aInf then 1 else 0
     let rInfBit := if rInf then 1 else 0
     IO.println s!"GRP_ADD_GE {aInfBit} {fmtFe (feOfIntModP aj.x)} {fmtFe (feOfIntModP aj.y)} {fmtFe (feOfIntModP aj.z)} {fmtFe (feOfIntModP bAff.x)} {fmtFe (feOfIntModP bAff.y)} {rInfBit} {fmtFe (feOfIntModP rj.x)} {fmtFe (feOfIntModP rj.y)} {fmtFe (feOfIntModP rj.z)}"
+
+  -- 4d. Modular inversion tests (`fe_inv`, `fe_inv_var`, `scalar_inverse`, `scalar_inverse_var`)
+  let feInvInputs : List Field8x52.Fe8x52 := [
+    ⟨0,0,0,0,0,0,0,0⟩, feOfNat 1, feOfNat 2, feOfNat (P - 1),
+    feOfNat Gx, feOfNat Gy, feOfNat BETA
+  ]
+  let mut feInvList := feInvInputs
+  for _ in [:24] do
+    let (rng', fe) := randFeBounded rng 1
+    rng := rng'
+    feInvList := feInvList ++ [Field8x52.normalize fe]
+  for a in feInvList do
+    let inv := match ECPP.modInv a.val P with | some v => feOfNat v | none => ⟨0,0,0,0,0,0,0,0⟩
+    IO.println s!"FE_INV {fmtFe a} {fmtFe inv}"
+
+  let scInvInputs : List Scalar6x64.Scalar6x64 := [
+    scOfNat 0, scOfNat 1, scOfNat 2, scOfNat N_H, scOfNat (N - 1), scOfNat LAMBDA
+  ]
+  let mut scInvList := scInvInputs
+  for _ in [:24] do
+    let (rng', sc) := randScValid rng
+    rng := rng'
+    scInvList := scInvList ++ [sc]
+  for a in scInvList do
+    let inv := match ECPP.modInv a.val N with | some v => scOfNat v | none => scOfNat 0
+    IO.println s!"SC_INV {fmtSc a} {fmtSc inv}"
 
   IO.println "END"
   return 0

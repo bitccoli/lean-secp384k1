@@ -88,8 +88,8 @@ static void check_sc_eq(const char *tag, long idx, const secp384k1_scalar *got, 
 int main(void) {
     char cmd[64];
     long n_ecpp = 0, n_fe_nw = 0, n_fe_n = 0, n_fe_nz = 0, n_fe_add = 0, n_fe_neg = 0;
-    long n_fe_half = 0, n_fe_mul = 0, n_fe_sqr = 0, n_fe_st = 0;
-    long n_sc_flags = 0, n_sc_add = 0, n_sc_neg = 0, n_sc_half = 0, n_sc_mul = 0, n_sc_split = 0;
+    long n_fe_half = 0, n_fe_mul = 0, n_fe_sqr = 0, n_fe_st = 0, n_fe_inv = 0;
+    long n_sc_flags = 0, n_sc_add = 0, n_sc_neg = 0, n_sc_half = 0, n_sc_mul = 0, n_sc_split = 0, n_sc_inv = 0;
     long n_grp_dbl = 0, n_grp_add = 0, n_grp_add_ge = 0, n_grp_add_ge_ct = 0, n_fe_sqrt = 0;
     int saw_end = 0;
 
@@ -310,6 +310,23 @@ int main(void) {
                 check_fe_eq("GRP_ADD_GE.z", n_grp_add_ge_ct, r.z.n, ez);
             }
             n_grp_add_ge_ct++;
+        } else if (strcmp(cmd, "FE_INV") == 0) {
+            secp384k1_fe a, r1, r2;
+            uint64_t exp[8];
+            if (!read_fe(&a, 1, 1) || !read_fe_limbs(exp)) return 1;
+            secp384k1_fe_inv(&r1, &a);
+            secp384k1_fe_normalize(&r1);
+            check_fe_eq("FE_INV", n_fe_inv, r1.n, exp);
+            secp384k1_fe_inv_var(&r2, &a);
+            secp384k1_fe_normalize(&r2);
+            check_fe_eq("FE_INV_VAR", n_fe_inv++, r2.n, exp);
+        } else if (strcmp(cmd, "SC_INV") == 0) {
+            secp384k1_scalar a, r1, r2, exp;
+            if (!read_scalar(&a) || !read_scalar(&exp)) return 1;
+            secp384k1_scalar_inverse(&r1, &a);
+            check_sc_eq("SC_INV", n_sc_inv, &r1, &exp);
+            secp384k1_scalar_inverse_var(&r2, &a);
+            check_sc_eq("SC_INV_VAR", n_sc_inv++, &r2, &exp);
         } else if (strcmp(cmd, "END") == 0) {
             saw_end = 1;
             break;
@@ -326,10 +343,10 @@ int main(void) {
 
     printf("ALL C-TO-LEAN DIFFERENTIAL TESTS PASSED (VERIFY + UBSan):\n");
     printf("  ECPP steps:     %ld (P, N, Q_TWIST)\n", n_ecpp);
-    printf("  field_8x52:     norm_weak=%ld norm=%ld norm_zero=%ld add=%ld neg=%ld half=%ld mul=%ld sqr=%ld sqrt=%ld storage=%ld\n",
-           n_fe_nw, n_fe_n, n_fe_nz, n_fe_add, n_fe_neg, n_fe_half, n_fe_mul, n_fe_sqr, n_fe_sqrt, n_fe_st);
-    printf("  scalar_6x64:    flags=%ld add=%ld neg=%ld half=%ld mul=%ld split_lambda=%ld\n",
-           n_sc_flags, n_sc_add, n_sc_neg, n_sc_half, n_sc_mul, n_sc_split);
+    printf("  field_8x52:     norm_weak=%ld norm=%ld norm_zero=%ld add=%ld neg=%ld half=%ld mul=%ld sqr=%ld sqrt=%ld inv=%ld storage=%ld\n",
+           n_fe_nw, n_fe_n, n_fe_nz, n_fe_add, n_fe_neg, n_fe_half, n_fe_mul, n_fe_sqr, n_fe_sqrt, n_fe_inv, n_fe_st);
+    printf("  scalar_6x64:    flags=%ld add=%ld neg=%ld half=%ld mul=%ld inv=%ld split_lambda=%ld\n",
+           n_sc_flags, n_sc_add, n_sc_neg, n_sc_half, n_sc_mul, n_sc_inv, n_sc_split);
     printf("  group Jacobian: double=%ld add_var=%ld add_ge_var=%ld add_ge_ct=%ld\n",
            n_grp_dbl, n_grp_add, n_grp_add_ge, n_grp_add_ge_ct);
     return 0;
