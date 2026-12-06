@@ -1,0 +1,283 @@
+/-
+  Secp384k1.DiffHarness
+  =====================
+  Compiled Lean 4 executable that:
+    1. Runs the full 60-step Goldwasser-Kilian ECPP primality certificate
+       verification for `P`, `N`, and `Q_TWIST`.
+    2. Generates edge-case, max-magnitude (`m = 32` / `m = 8`), and
+       deterministic PRNG test vectors computed directly by the formally
+       verified Lean 4 models (`Field8x52`, `Scalar6x64`, `CurveProofs`,
+       `GroupFormulas`) and prints them in hex for bit-for-bit differential
+       testing against the compiled C90 `libsecp384k1` implementation.
+-/
+import Secp384k1.Params
+import Secp384k1.Field8x52
+import Secp384k1.Scalar6x64
+import Secp384k1.CurveProofs
+import Secp384k1.GroupFormulas
+import Secp384k1.ECPP
+
+namespace Secp384k1.DiffHarness
+
+open Secp384k1
+
+/-- Deterministic SplitMix64 PRNG (masked to 64 bits). -/
+def sm64 (s : UInt64) : UInt64 × UInt64 :=
+  let s' := s + 0x9e3779b97f4a7c15
+  let z := s'
+  let z := (z ^^^ (z >>> 30)) * 0xbf58476d1ce4e5b9
+  let z := (z ^^^ (z >>> 27)) * 0x94d049bb133111eb
+  let z := z ^^^ (z >>> 31)
+  (s', z)
+
+def hexChar (n : Nat) : Char :=
+  if n < 10 then Char.ofNat (48 + n) else Char.ofNat (87 + n)
+
+def toHex64 (v : Nat) : String :=
+  let rec go : Nat → Nat → List Char → String
+    | 0, _, acc => String.ofList acc
+    | k + 1, x, acc => go k (x / 16) (hexChar (x % 16) :: acc)
+  go 16 v []
+
+def fmtFe (a : Field8x52.Fe8x52) : String :=
+  String.intercalate " " [
+    toHex64 a.n0, toHex64 a.n1, toHex64 a.n2, toHex64 a.n3,
+    toHex64 a.n4, toHex64 a.n5, toHex64 a.n6, toHex64 a.n7
+  ]
+
+def fmtStorage (s : Field8x52.FeStorage) : String :=
+  String.intercalate " " [
+    toHex64 s.s0, toHex64 s.s1, toHex64 s.s2,
+    toHex64 s.s3, toHex64 s.s4, toHex64 s.s5
+  ]
+
+def fmtSc (a : Scalar6x64.Scalar6x64) : String :=
+  String.intercalate " " [
+    toHex64 a.d0, toHex64 a.d1, toHex64 a.d2,
+    toHex64 a.d3, toHex64 a.d4, toHex64 a.d5
+  ]
+
+def feOfNat (x : Nat) : Field8x52.Fe8x52 :=
+  let x := x % P
+  ⟨x % 2^52,
+   (x / 2^52) % 2^52,
+   (x / 2^104) % 2^52,
+   (x / 2^156) % 2^52,
+   (x / 2^208) % 2^52,
+   (x / 2^260) % 2^52,
+   (x / 2^312) % 2^52,
+   x / 2^364⟩
+
+def feOfIntModP (x : Int) : Field8x52.Fe8x52 :=
+  let r := ((x % (P : Int)) + (P : Int)) % (P : Int)
+  feOfNat r.toNat
+
+def scOfNat (x : Nat) : Scalar6x64.Scalar6x64 :=
+  ⟨x % 2^64,
+   (x / 2^64) % 2^64,
+   (x / 2^128) % 2^64,
+   (x / 2^192) % 2^64,
+   (x / 2^256) % 2^64,
+   (x / 2^320) % 2^64⟩
+
+def randFeBounded (s : UInt64) (m : Nat) : UInt64 × Field8x52.Fe8x52 :=
+  let (s, r0) := sm64 s
+  let (s, r1) := sm64 s
+  let (s, r2) := sm64 s
+  let (s, r3) := sm64 s
+  let (s, r4) := sm64 s
+  let (s, r5) := sm64 s
+  let (s, r6) := sm64 s
+  let (s, r7) := sm64 s
+  let lim52 := m * M52 + 1
+  let lim20 := m * M20 + 1
+  (s, ⟨r0.toNat % lim52, r1.toNat % lim52, r2.toNat % lim52, r3.toNat % lim52,
+       r4.toNat % lim52, r5.toNat % lim52, r6.toNat % lim52, r7.toNat % lim20⟩)
+
+def maxFe (m : Nat) : Field8x52.Fe8x52 :=
+  ⟨m * M52, m * M52, m * M52, m * M52, m * M52, m * M52, m * M52, m * M20⟩
+
+def randScRaw (s : UInt64) : UInt64 × Scalar6x64.Scalar6x64 :=
+  let (s, r0) := sm64 s
+  let (s, r1) := sm64 s
+  let (s, r2) := sm64 s
+  let (s, r3) := sm64 s
+  let (s, r4) := sm64 s
+  let (s, r5) := sm64 s
+  (s, ⟨r0.toNat, r1.toNat, r2.toNat, r3.toNat, r4.toNat, r5.toNat⟩)
+
+def randScValid (s : UInt64) : UInt64 × Scalar6x64.Scalar6x64 :=
+  let (s, raw) := randScRaw s
+  (s, scOfNat (raw.val % N))
+
+/-- Modular inverse of 2 mod `P`: `(P + 1) / 2`. -/
+def INV2_P : Int := ((P + 1) / 2 : Nat)
+
+def modP (x : Int) : Int :=
+  ((x % (P : Int)) + (P : Int)) % (P : Int)
+
+def gejModP (a : GroupFormulas.Gej) : GroupFormulas.Gej :=
+  ⟨modP a.x, modP a.y, modP a.z⟩
+
+def gejDoubleModP (a : GroupFormulas.Gej) : GroupFormulas.Gej :=
+  let L := modP (3 * a.x * a.x * INV2_P)
+  gejModP (GroupFormulas.gejDoubleWithL a L)
+
+def gejAddVarModP (a b : GroupFormulas.Gej) : GroupFormulas.Gej :=
+  gejModP (GroupFormulas.gejAddVar a b).1
+
+def gejAddGeVarModP (a : GroupFormulas.Gej) (b : GroupFormulas.Ge) : GroupFormulas.Gej :=
+  gejModP (GroupFormulas.gejAddGeVar a b).1
+
+end Secp384k1.DiffHarness
+
+open Secp384k1 Secp384k1.DiffHarness
+
+def main : IO UInt32 := do
+  -- 1. Verify full 60-step Goldwasser-Kilian ECPP chains for P, N, Q_TWIST
+  if !ECPP.verifyChain P ECPP.pChain then
+    IO.eprintln "FAIL: ECPP chain for P failed"
+    return 1
+  if !ECPP.verifyChain N ECPP.nChain then
+    IO.eprintln "FAIL: ECPP chain for N failed"
+    return 1
+  if !ECPP.verifyChain Q_TWIST ECPP.qTwistChain then
+    IO.eprintln "FAIL: ECPP chain for Q_TWIST failed"
+    return 1
+  IO.println "ECPP_OK 3 60"
+
+  let mut rng : UInt64 := 0x384b1c0de1234567
+
+  -- 2. Field 8x52 edge cases + max-magnitude (m=32) + randomized tests
+  let feEdges : List (Nat × Field8x52.Fe8x52) := [
+    (1, ⟨0, 0, 0, 0, 0, 0, 0, 0⟩),
+    (1, feOfNat 1),
+    (1, feOfNat (P - 1)),
+    (2, ⟨P0, M52, M52, M52, M52, M52, M52, M20⟩), -- exact P
+    (2, ⟨2 * P0, 2 * M52, 2 * M52, 2 * M52, 2 * M52, 2 * M52, 2 * M52, 2 * M20⟩), -- 2P
+    (1, feOfNat Gx),
+    (1, feOfNat Gy),
+    (1, feOfNat BETA),
+    (8, maxFe 8),
+    (16, maxFe 16),
+    (31, maxFe 31),
+    (32, maxFe 32)
+  ]
+
+  -- Emit normalize_weak, normalize, normalizes_to_zero, half, negate
+  let mut feNormInputs := feEdges
+  for i in [:120] do
+    let m := (i % 32) + 1
+    let (rng', fe) := randFeBounded rng m
+    rng := rng'
+    feNormInputs := feNormInputs ++ [(m, fe)]
+
+  for (m, fe) in feNormInputs do
+    let nw := Field8x52.normalizeWeak fe
+    let nm := Field8x52.normalize fe
+    let nz := if Field8x52.normalizesToZero fe then 1 else 0
+    IO.println s!"FE_NORM_WEAK {m} {fmtFe fe} {fmtFe nw}"
+    IO.println s!"FE_NORM {m} {fmtFe fe} {fmtFe nm}"
+    IO.println s!"FE_NORM_ZERO {m} {fmtFe fe} {nz}"
+    if m ≤ 31 then
+      let hf := Field8x52.half fe
+      IO.println s!"FE_HALF {m} {fmtFe fe} {fmtFe hf}"
+      let ng := Field8x52.negate fe m
+      IO.println s!"FE_NEG {m} {fmtFe fe} {fmtFe ng}"
+    if m == 1 then
+      let st := Field8x52.toStorage nm
+      IO.println s!"FE_STORAGE {fmtFe nm} {fmtStorage st}"
+
+  -- Field add tests (m1 + m2 <= 32)
+  for i in [:100] do
+    let m1 := if i == 0 then 16 else (i % 16) + 1
+    let m2 := if i == 0 then 16 else ((i / 16) % 16) + 1
+    let (rng1, a) := if i == 0 then (rng, maxFe 16) else randFeBounded rng m1
+    let (rng2, b) := if i == 0 then (rng1, maxFe 16) else randFeBounded rng1 m2
+    rng := rng2
+    let r := Field8x52.add a b
+    IO.println s!"FE_ADD {m1} {fmtFe a} {m2} {fmtFe b} {fmtFe r}"
+
+  -- Field mul_inner & sqr_inner tests (m <= 8, including maxFe 8!)
+  let mulEdges : List (Nat × Field8x52.Fe8x52 × Nat × Field8x52.Fe8x52) := [
+    (1, ⟨0,0,0,0,0,0,0,0⟩, 1, ⟨0,0,0,0,0,0,0,0⟩),
+    (1, feOfNat 1, 1, feOfNat (P - 1)),
+    (1, feOfNat (P - 1), 1, feOfNat (P - 1)),
+    (1, feOfNat Gx, 1, feOfNat Gy),
+    (1, feOfNat BETA, 1, feOfNat BETA),
+    (8, maxFe 8, 8, maxFe 8),
+    (8, maxFe 8, 1, feOfNat (P - 1))
+  ]
+  for (m1, a, m2, b) in mulEdges do
+    let r := Field8x52.mulInner a b
+    IO.println s!"FE_MUL {m1} {fmtFe a} {m2} {fmtFe b} {fmtFe r}"
+    let sq := Field8x52.sqrInner a
+    IO.println s!"FE_SQR {m1} {fmtFe a} {fmtFe sq}"
+  for i in [:120] do
+    let m1 := (i % 8) + 1
+    let m2 := ((i * 3) % 8) + 1
+    let (rng1, a) := randFeBounded rng m1
+    let (rng2, b) := randFeBounded rng1 m2
+    rng := rng2
+    let r := Field8x52.mulInner a b
+    IO.println s!"FE_MUL {m1} {fmtFe a} {m2} {fmtFe b} {fmtFe r}"
+    let sq := Field8x52.sqrInner a
+    IO.println s!"FE_SQR {m1} {fmtFe a} {fmtFe sq}"
+
+  -- 3. Scalar 6x64 edge cases + randomized tests
+  let scFlagEdges : List Scalar6x64.Scalar6x64 := [
+    scOfNat 0, scOfNat 1, scOfNat N_H, scOfNat (N_H + 1),
+    scOfNat (N - 1), scOfNat N, scOfNat (N + 1), scOfNat (2^384 - 1)
+  ]
+  for sc in scFlagEdges do
+    let ov := if Scalar6x64.checkOverflow sc then 1 else 0
+    let hi := if Scalar6x64.isHigh sc then 1 else 0
+    IO.println s!"SC_FLAGS {fmtSc sc} {ov} {hi}"
+
+  let scEdges : List Scalar6x64.Scalar6x64 := [
+    scOfNat 0, scOfNat 1, scOfNat 2, scOfNat N_H, scOfNat (N_H + 1),
+    scOfNat (N - 1), scOfNat LAMBDA,
+    scOfNat 0xa3e12fcb990aa654ab911cf0de61498638cf084ca5ace010, -- SPECIAL_K
+    scOfNat 0xa3e12fcb990aa654ab911cf0de61498638cf084ca5ace011  -- SPECIAL_K + 1
+  ]
+  let mut scInputs := scEdges
+  for _ in [:120] do
+    let (rng', sc) := randScValid rng
+    rng := rng'
+    scInputs := scInputs ++ [sc]
+
+  for a in scInputs do
+    let ng := Scalar6x64.negate a
+    let hf := Scalar6x64.half a
+    let (r1n, r2n) := CurveProofs.splitLambda a.val
+    let r1 := scOfNat r1n
+    let r2 := scOfNat r2n
+    IO.println s!"SC_NEG {fmtSc a} {fmtSc ng}"
+    IO.println s!"SC_HALF {fmtSc a} {fmtSc hf}"
+    IO.println s!"SC_SPLIT {fmtSc a} {fmtSc r1} {fmtSc r2}"
+
+  for i in [:120] do
+    let (rng1, a) := if i < scEdges.length then (rng, scEdges.getD i (scOfNat 0)) else randScValid rng
+    let (rng2, b) := if i < scEdges.length then (rng1, scEdges.getD (scEdges.length - 1 - i) (scOfNat 0)) else randScValid rng1
+    rng := rng2
+    let (sum, ov) := Scalar6x64.add a b
+    let prod := Scalar6x64.mul a b
+    IO.println s!"SC_ADD {fmtSc a} {fmtSc b} {fmtSc sum} {ov}"
+    IO.println s!"SC_MUL {fmtSc a} {fmtSc b} {fmtSc prod}"
+
+  -- 4. Group Jacobian formulas: G, 2G, 3G, ..., 24G and φ(G)
+  let gAff : GroupFormulas.Ge := ⟨(Gx : Int), (Gy : Int)⟩
+  let gJ : GroupFormulas.Gej := ⟨(Gx : Int), (Gy : Int), 1⟩
+  let phiG : GroupFormulas.Gej := gejModP (GroupFormulas.glvEndo (BETA : Int) gJ)
+  let mut cur := gJ
+  for _ in [:16] do
+    let dbl := gejDoubleModP cur
+    IO.println s!"GRP_DOUBLE {fmtFe (feOfIntModP cur.x)} {fmtFe (feOfIntModP cur.y)} {fmtFe (feOfIntModP cur.z)} {fmtFe (feOfIntModP dbl.x)} {fmtFe (feOfIntModP dbl.y)} {fmtFe (feOfIntModP dbl.z)}"
+    let addGe := gejAddGeVarModP dbl gAff
+    IO.println s!"GRP_ADD_GE_VAR {fmtFe (feOfIntModP dbl.x)} {fmtFe (feOfIntModP dbl.y)} {fmtFe (feOfIntModP dbl.z)} {fmtFe (feOfIntModP gAff.x)} {fmtFe (feOfIntModP gAff.y)} {fmtFe (feOfIntModP addGe.x)} {fmtFe (feOfIntModP addGe.y)} {fmtFe (feOfIntModP addGe.z)}"
+    let addVar := gejAddVarModP cur phiG
+    IO.println s!"GRP_ADD_VAR {fmtFe (feOfIntModP cur.x)} {fmtFe (feOfIntModP cur.y)} {fmtFe (feOfIntModP cur.z)} {fmtFe (feOfIntModP phiG.x)} {fmtFe (feOfIntModP phiG.y)} {fmtFe (feOfIntModP phiG.z)} {fmtFe (feOfIntModP addVar.x)} {fmtFe (feOfIntModP addVar.y)} {fmtFe (feOfIntModP addVar.z)}"
+    cur := addGe
+
+  IO.println "END"
+  return 0

@@ -1,0 +1,298 @@
+/*
+ * C-to-Lean 4 Differential Verification Harness for libsecp384k1
+ *
+ * Compiles directly against `src/secp384k1.c` with `-DVERIFY`,
+ * `-DSECP384K1_WIDEMUL_INT128`, and `-fsanitize=undefined,address`.
+ * Reads hex test vectors emitted by the formally verified Lean 4
+ * executable (`secp384k1_diff`) on stdin and asserts bit-for-bit
+ * limb equality across field_8x52, scalar_6x64, GLV split_lambda,
+ * and Jacobian group operations.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+#include <inttypes.h>
+
+#include "secp384k1.c"
+
+static int read_u64_hex(uint64_t *out) {
+    unsigned long long v = 0;
+    if (scanf("%llx", &v) != 1) return 0;
+    *out = (uint64_t)v;
+    return 1;
+}
+
+static int read_fe(secp384k1_fe *fe, int mag, int normalized) {
+    int i;
+    for (i = 0; i < 8; i++) {
+        if (!read_u64_hex(&fe->n[i])) return 0;
+    }
+#ifdef VERIFY
+    fe->magnitude = mag;
+    fe->normalized = normalized;
+#else
+    (void)mag;
+    (void)normalized;
+#endif
+    return 1;
+}
+
+static int read_fe_limbs(uint64_t out[8]) {
+    int i;
+    for (i = 0; i < 8; i++) {
+        if (!read_u64_hex(&out[i])) return 0;
+    }
+    return 1;
+}
+
+static int read_storage(secp384k1_fe_storage *s) {
+    int i;
+    for (i = 0; i < 6; i++) {
+        if (!read_u64_hex(&s->n[i])) return 0;
+    }
+    return 1;
+}
+
+static int read_scalar(secp384k1_scalar *sc) {
+    int i;
+    for (i = 0; i < 6; i++) {
+        if (!read_u64_hex(&sc->d[i])) return 0;
+    }
+    return 1;
+}
+
+static void check_fe_eq(const char *tag, long idx, const uint64_t got[8], const uint64_t exp[8]) {
+    int i;
+    for (i = 0; i < 8; i++) {
+        if (got[i] != exp[i]) {
+            fprintf(stderr, "MISMATCH %s #%ld limb %d: got=0x%016" PRIx64 " exp=0x%016" PRIx64 "\n",
+                    tag, idx, i, got[i], exp[i]);
+            exit(1);
+        }
+    }
+}
+
+static void check_sc_eq(const char *tag, long idx, const secp384k1_scalar *got, const secp384k1_scalar *exp) {
+    int i;
+    for (i = 0; i < 6; i++) {
+        if (got->d[i] != exp->d[i]) {
+            fprintf(stderr, "MISMATCH %s #%ld limb %d: got=0x%016" PRIx64 " exp=0x%016" PRIx64 "\n",
+                    tag, idx, i, got->d[i], exp->d[i]);
+            exit(1);
+        }
+    }
+}
+
+int main(void) {
+    char cmd[64];
+    long n_ecpp = 0, n_fe_nw = 0, n_fe_n = 0, n_fe_nz = 0, n_fe_add = 0, n_fe_neg = 0;
+    long n_fe_half = 0, n_fe_mul = 0, n_fe_sqr = 0, n_fe_st = 0;
+    long n_sc_flags = 0, n_sc_add = 0, n_sc_neg = 0, n_sc_half = 0, n_sc_mul = 0, n_sc_split = 0;
+    long n_grp_dbl = 0, n_grp_add = 0, n_grp_add_ge = 0;
+    int saw_end = 0;
+
+    while (scanf("%63s", cmd) == 1) {
+        if (strcmp(cmd, "ECPP_OK") == 0) {
+            int chains = 0, steps = 0;
+            if (scanf("%d %d", &chains, &steps) != 2 || chains != 3 || steps != 60) {
+                fprintf(stderr, "FAIL: unexpected ECPP_OK line\n");
+                return 1;
+            }
+            n_ecpp = steps;
+        } else if (strcmp(cmd, "FE_NORM_WEAK") == 0) {
+            int m = 0;
+            secp384k1_fe a;
+            uint64_t exp[8];
+            if (scanf("%d", &m) != 1 || !read_fe(&a, m, 0) || !read_fe_limbs(exp)) return 1;
+            secp384k1_fe_normalize_weak(&a);
+            check_fe_eq("FE_NORM_WEAK", n_fe_nw++, a.n, exp);
+        } else if (strcmp(cmd, "FE_NORM") == 0) {
+            int m = 0;
+            secp384k1_fe a;
+            uint64_t exp[8];
+            if (scanf("%d", &m) != 1 || !read_fe(&a, m, 0) || !read_fe_limbs(exp)) return 1;
+            secp384k1_fe_normalize(&a);
+            check_fe_eq("FE_NORM", n_fe_n++, a.n, exp);
+        } else if (strcmp(cmd, "FE_NORM_ZERO") == 0) {
+            int m = 0, exp = 0, got = 0;
+            secp384k1_fe a;
+            if (scanf("%d", &m) != 1 || !read_fe(&a, m, 0) || scanf("%d", &exp) != 1) return 1;
+            got = secp384k1_fe_normalizes_to_zero(&a);
+            if (got != exp) {
+                fprintf(stderr, "MISMATCH FE_NORM_ZERO #%ld: got=%d exp=%d\n", n_fe_nz, got, exp);
+                return 1;
+            }
+            n_fe_nz++;
+        } else if (strcmp(cmd, "FE_ADD") == 0) {
+            int m1 = 0, m2 = 0;
+            secp384k1_fe a, b;
+            uint64_t exp[8];
+            if (scanf("%d", &m1) != 1 || !read_fe(&a, m1, 0) ||
+                scanf("%d", &m2) != 1 || !read_fe(&b, m2, 0) || !read_fe_limbs(exp)) return 1;
+            secp384k1_fe_add(&a, &b);
+            check_fe_eq("FE_ADD", n_fe_add++, a.n, exp);
+        } else if (strcmp(cmd, "FE_NEG") == 0) {
+            int m = 0;
+            secp384k1_fe a, r;
+            uint64_t exp[8];
+            if (scanf("%d", &m) != 1 || !read_fe(&a, m, 0) || !read_fe_limbs(exp)) return 1;
+            secp384k1_fe_negate_unchecked(&r, &a, m);
+            check_fe_eq("FE_NEG", n_fe_neg++, r.n, exp);
+        } else if (strcmp(cmd, "FE_HALF") == 0) {
+            int m = 0;
+            secp384k1_fe a;
+            uint64_t exp[8];
+            if (scanf("%d", &m) != 1 || !read_fe(&a, m, 0) || !read_fe_limbs(exp)) return 1;
+            secp384k1_fe_half(&a);
+            check_fe_eq("FE_HALF", n_fe_half++, a.n, exp);
+        } else if (strcmp(cmd, "FE_MUL") == 0) {
+            int m1 = 0, m2 = 0;
+            secp384k1_fe a, b, r;
+            uint64_t exp[8];
+            if (scanf("%d", &m1) != 1 || !read_fe(&a, m1, 0) ||
+                scanf("%d", &m2) != 1 || !read_fe(&b, m2, 0) || !read_fe_limbs(exp)) return 1;
+            secp384k1_fe_mul(&r, &a, &b);
+            check_fe_eq("FE_MUL", n_fe_mul++, r.n, exp);
+        } else if (strcmp(cmd, "FE_SQR") == 0) {
+            int m = 0;
+            secp384k1_fe a, r;
+            uint64_t exp[8];
+            if (scanf("%d", &m) != 1 || !read_fe(&a, m, 0) || !read_fe_limbs(exp)) return 1;
+            secp384k1_fe_sqr(&r, &a);
+            check_fe_eq("FE_SQR", n_fe_sqr++, r.n, exp);
+        } else if (strcmp(cmd, "FE_STORAGE") == 0) {
+            secp384k1_fe a, rt;
+            secp384k1_fe_storage got_s, exp_s;
+            int i;
+            if (!read_fe(&a, 1, 1) || !read_storage(&exp_s)) return 1;
+            secp384k1_fe_to_storage(&got_s, &a);
+            for (i = 0; i < 6; i++) {
+                if (got_s.n[i] != exp_s.n[i]) {
+                    fprintf(stderr, "MISMATCH FE_STORAGE #%ld limb %d\n", n_fe_st, i);
+                    return 1;
+                }
+            }
+            secp384k1_fe_from_storage(&rt, &got_s);
+            check_fe_eq("FE_STORAGE_RT", n_fe_st++, rt.n, a.n);
+        } else if (strcmp(cmd, "SC_FLAGS") == 0) {
+            secp384k1_scalar a;
+            int exp_ov = 0, exp_hi = 0, got_ov = 0, got_hi = 0;
+            if (!read_scalar(&a) || scanf("%d %d", &exp_ov, &exp_hi) != 2) return 1;
+            got_ov = secp384k1_scalar_check_overflow(&a);
+            if (got_ov != exp_ov) {
+                fprintf(stderr, "MISMATCH SC_FLAGS ov #%ld: got=%d exp=%d\n", n_sc_flags, got_ov, exp_ov);
+                return 1;
+            }
+            if (!got_ov) {
+                got_hi = secp384k1_scalar_is_high(&a);
+                if (got_hi != exp_hi) {
+                    fprintf(stderr, "MISMATCH SC_FLAGS hi #%ld: got=%d exp=%d\n", n_sc_flags, got_hi, exp_hi);
+                    return 1;
+                }
+            }
+            n_sc_flags++;
+        } else if (strcmp(cmd, "SC_ADD") == 0) {
+            secp384k1_scalar a, b, r, exp;
+            int exp_ov = 0, got_ov = 0;
+            if (!read_scalar(&a) || !read_scalar(&b) || !read_scalar(&exp) || scanf("%d", &exp_ov) != 1) return 1;
+            got_ov = secp384k1_scalar_add(&r, &a, &b);
+            if (got_ov != exp_ov) {
+                fprintf(stderr, "MISMATCH SC_ADD ov #%ld: got=%d exp=%d\n", n_sc_add, got_ov, exp_ov);
+                return 1;
+            }
+            check_sc_eq("SC_ADD", n_sc_add++, &r, &exp);
+        } else if (strcmp(cmd, "SC_NEG") == 0) {
+            secp384k1_scalar a, r, exp;
+            if (!read_scalar(&a) || !read_scalar(&exp)) return 1;
+            secp384k1_scalar_negate(&r, &a);
+            check_sc_eq("SC_NEG", n_sc_neg++, &r, &exp);
+        } else if (strcmp(cmd, "SC_HALF") == 0) {
+            secp384k1_scalar a, r, exp;
+            if (!read_scalar(&a) || !read_scalar(&exp)) return 1;
+            secp384k1_scalar_half(&r, &a);
+            check_sc_eq("SC_HALF", n_sc_half++, &r, &exp);
+        } else if (strcmp(cmd, "SC_MUL") == 0) {
+            secp384k1_scalar a, b, r, exp;
+            if (!read_scalar(&a) || !read_scalar(&b) || !read_scalar(&exp)) return 1;
+            secp384k1_scalar_mul(&r, &a, &b);
+            check_sc_eq("SC_MUL", n_sc_mul++, &r, &exp);
+        } else if (strcmp(cmd, "SC_SPLIT") == 0) {
+            secp384k1_scalar k, r1, r2, exp1, exp2;
+            if (!read_scalar(&k) || !read_scalar(&exp1) || !read_scalar(&exp2)) return 1;
+            secp384k1_scalar_split_lambda(&r1, &r2, &k);
+            check_sc_eq("SC_SPLIT_R1", n_sc_split, &r1, &exp1);
+            check_sc_eq("SC_SPLIT_R2", n_sc_split, &r2, &exp2);
+            n_sc_split++;
+        } else if (strcmp(cmd, "GRP_DOUBLE") == 0) {
+            secp384k1_gej a, r;
+            uint64_t ex[8], ey[8], ez[8];
+            a.infinity = 0;
+            if (!read_fe(&a.x, 1, 1) || !read_fe(&a.y, 1, 1) || !read_fe(&a.z, 1, 1) ||
+                !read_fe_limbs(ex) || !read_fe_limbs(ey) || !read_fe_limbs(ez)) return 1;
+            secp384k1_gej_double(&r, &a);
+            secp384k1_fe_normalize(&r.x);
+            secp384k1_fe_normalize(&r.y);
+            secp384k1_fe_normalize(&r.z);
+            check_fe_eq("GRP_DOUBLE.x", n_grp_dbl, r.x.n, ex);
+            check_fe_eq("GRP_DOUBLE.y", n_grp_dbl, r.y.n, ey);
+            check_fe_eq("GRP_DOUBLE.z", n_grp_dbl, r.z.n, ez);
+            n_grp_dbl++;
+        } else if (strcmp(cmd, "GRP_ADD_VAR") == 0) {
+            secp384k1_gej a, b, r;
+            uint64_t ex[8], ey[8], ez[8];
+            a.infinity = 0;
+            b.infinity = 0;
+            if (!read_fe(&a.x, 1, 1) || !read_fe(&a.y, 1, 1) || !read_fe(&a.z, 1, 1) ||
+                !read_fe(&b.x, 1, 1) || !read_fe(&b.y, 1, 1) || !read_fe(&b.z, 1, 1) ||
+                !read_fe_limbs(ex) || !read_fe_limbs(ey) || !read_fe_limbs(ez)) return 1;
+            secp384k1_gej_add_var(&r, &a, &b, NULL);
+            secp384k1_fe_normalize(&r.x);
+            secp384k1_fe_normalize(&r.y);
+            secp384k1_fe_normalize(&r.z);
+            check_fe_eq("GRP_ADD_VAR.x", n_grp_add, r.x.n, ex);
+            check_fe_eq("GRP_ADD_VAR.y", n_grp_add, r.y.n, ey);
+            check_fe_eq("GRP_ADD_VAR.z", n_grp_add, r.z.n, ez);
+            n_grp_add++;
+        } else if (strcmp(cmd, "GRP_ADD_GE_VAR") == 0) {
+            secp384k1_gej a, r;
+            secp384k1_ge b;
+            uint64_t ex[8], ey[8], ez[8];
+            a.infinity = 0;
+            b.infinity = 0;
+            if (!read_fe(&a.x, 1, 1) || !read_fe(&a.y, 1, 1) || !read_fe(&a.z, 1, 1) ||
+                !read_fe(&b.x, 1, 1) || !read_fe(&b.y, 1, 1) ||
+                !read_fe_limbs(ex) || !read_fe_limbs(ey) || !read_fe_limbs(ez)) return 1;
+            secp384k1_gej_add_ge_var(&r, &a, &b, NULL);
+            secp384k1_fe_normalize(&r.x);
+            secp384k1_fe_normalize(&r.y);
+            secp384k1_fe_normalize(&r.z);
+            check_fe_eq("GRP_ADD_GE_VAR.x", n_grp_add_ge, r.x.n, ex);
+            check_fe_eq("GRP_ADD_GE_VAR.y", n_grp_add_ge, r.y.n, ey);
+            check_fe_eq("GRP_ADD_GE_VAR.z", n_grp_add_ge, r.z.n, ez);
+            n_grp_add_ge++;
+        } else if (strcmp(cmd, "END") == 0) {
+            saw_end = 1;
+            break;
+        } else {
+            fprintf(stderr, "Unknown command: %s\n", cmd);
+            return 1;
+        }
+    }
+
+    if (!saw_end) {
+        fprintf(stderr, "FAIL: truncated vector stream (no END)\n");
+        return 1;
+    }
+
+    printf("ALL C-TO-LEAN DIFFERENTIAL TESTS PASSED (VERIFY + UBSan):\n");
+    printf("  ECPP steps:     %ld (P, N, Q_TWIST)\n", n_ecpp);
+    printf("  field_8x52:     norm_weak=%ld norm=%ld norm_zero=%ld add=%ld neg=%ld half=%ld mul=%ld sqr=%ld storage=%ld\n",
+           n_fe_nw, n_fe_n, n_fe_nz, n_fe_add, n_fe_neg, n_fe_half, n_fe_mul, n_fe_sqr, n_fe_st);
+    printf("  scalar_6x64:    flags=%ld add=%ld neg=%ld half=%ld mul=%ld split_lambda=%ld\n",
+           n_sc_flags, n_sc_add, n_sc_neg, n_sc_half, n_sc_mul, n_sc_split);
+    printf("  group Jacobian: double=%ld add_var=%ld add_ge_var=%ld\n",
+           n_grp_dbl, n_grp_add, n_grp_add_ge);
+    return 0;
+}
