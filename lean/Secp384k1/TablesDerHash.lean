@@ -19,6 +19,7 @@ import Secp384k1.Params
 import Secp384k1.Encoding
 
 set_option exponentiation.threshold 1024
+set_option maxRecDepth 4096
 
 namespace Secp384k1.TablesDerHash
 
@@ -115,6 +116,95 @@ theorem pre_g_table_progression :
     affineAddCheck preG_4 twoG preG_5 = true ∧
     affineAddCheck preG_5 twoG preG_6 = true ∧
     affineAddCheck preG_6 twoG preG_7 = true := by decide
+
+/-- Exact affine `(x, y)` coordinates from `secp384k1_pre_g_192[0..3]`
+    (`1·2^192·G, 3·2^192·G, 5·2^192·G, 7·2^192·G`) in `src/precomputed_ecmult.c`. -/
+def preG192_0 : Nat × Nat :=
+  (0xad4e8afa7888a059ac696405c5871c3a5950797ee60089df176a0af7d136f8c294006dc087aa3665f6b09d2e3dd71402,
+   0x09b6aa08eefd053ddb830bb6effdec191c4d2c316a394d58aad8165b0d3c032fdb310d804bbce69be198d7ec569cf78f)
+def preG192_1 : Nat × Nat :=
+  (0x9afc0c18a1097f69bde39a004d32b7c7ce2bda4351f9d2fdcce834ff9bcea11271a96c9116ebe78e503903e9686eddd9,
+   0x877bf561c7a050ed4a4ebf6c452974353b7fcb7219a319d293303f0d510df36adbbaa27b59889ddf60806f5b54b933ef)
+def preG192_2 : Nat × Nat :=
+  (0x8f27ffee1f89831c096f4dfa42997a3756bee226b0c70c01c148f3958e705995da918d35130c2c97c9c94d2d714012a2,
+   0x5c535536f8f5d88d93dd7b5fad4d893880161c366cc8ef1da1f90bb56c29aef84c05ad1962f2c288dcbe7257e14e5a86)
+def preG192_3 : Nat × Nat :=
+  (0x8033096c72884e1049f11aaf64e4009d122de3190216430c4de4172060ea68cdd09b9e42e14ebdf3e6aadca7dc431445,
+   0x12da0a34652e920e804576bb7a335af33eaa99e1c605798a8c6b35f2f93733e34a2dcd6ea9cc1553f9041029fc1a1840)
+
+/-- Exact affine `2 · (2^192 · G)`. -/
+def twoG192 : Nat × Nat :=
+  (0x0fe2afb1e8cfb2ceec9c749a7cf54b80320e377e4ffbd359b93ee5c7df557cb0a329f5100fc66ac886368d84514f3f189,
+   0x0328c10156066308b1235714b7122a71203c2f20924d4b503fc083300c15c135f0888592bcf982ed72d1cdde99d3b209e)
+
+/-- Exact affine `(x, y)` of `secp384k1_ecmult_gen_prec_table[0][0]` (`src/precomputed_ecmult_gen.c`). -/
+def preGen_0_0 : Nat × Nat :=
+  (0xb8ac0af443afc84be65af1ba6681a4ef677db96e66ca8d8a384927c92b359cccf3184a6c159221d33eef1700b83803c9,
+   0xf87a2e6f0bd1a5b651026bf55e38f9c110bd6028949638f67eb44496a5a96c97f6ce71658b6eb65e69b77ddd18241c13)
+
+/-- Modular Jacobian doubling `(X, Y, Z) ↦ 2·(X, Y, Z)` mod `P` (matches `gej_double` in `GroupFormulas.lean`). -/
+def jacDoubleModP (pt : Nat × Nat × Nat) : Nat × Nat × Nat :=
+  let (x, y, z) := pt
+  let s := (4 * x * ((y * y) % P)) % P
+  let m := (3 * ((x * x) % P)) % P
+  let x3 := ((m * m) % P + 2 * P - (2 * s) % P) % P
+  let y2 := (y * y) % P
+  let y4 := (y2 * y2) % P
+  let y3 := ((m * ((s + P - x3) % P)) % P + P - (8 * y4) % P) % P
+  let z3 := (2 * y * z) % P
+  (x3, y3, z3)
+
+/-- Iterate Jacobian doubling `k` times (`2^k · P`). -/
+def jacDoublePow (pt : Nat × Nat × Nat) : Nat → Nat × Nat × Nat
+  | 0 => pt
+  | k + 1 => jacDoublePow (jacDoubleModP pt) k
+
+/-- Check that a Jacobian point `(X, Y, Z)` (`Z ≠ 0`) equals affine `(ax, ay)` mod `P`. -/
+def jacEqAffine (j : Nat × Nat × Nat) (a : Nat × Nat) : Bool :=
+  let (x, y, z) := j
+  let z2 := (z * z) % P
+  let z3 := (z2 * z) % P
+  z % P != 0 && x % P == (a.1 * z2) % P && y % P == (a.2 * z3) % P
+
+/-- Intermediate affine checkpoints `2^32·G, 2^64·G, 2^96·G, 2^128·G, 2^160·G`
+    so each 32-doubling step checks cleanly in the Lean kernel. -/
+def g32 : Nat × Nat :=
+  (0xc5c411c7c38fcb33175b5b999bc852dd0ae90ec71170757ec5bfc69e5cb7568fb9181b1925a3c5fe878cdb84b3c8d658,
+   0x545dd16ec914ce1990153f0c90d117fcbb6468162c88102e412200d99b890abaa9a08e5a77219fc0f8ebdfe1c7643068)
+def g64 : Nat × Nat :=
+  (0x9e229ea362229ef5a95680025006a83ed7ed0ca3227bfc5fb5cbebbd20c5cb128f3fe5f693475a9d847bb0745f48976b,
+   0x262905555672d4c8ce5a351c6b4c3e5447c6194a570c42cdde57af6be3345b5b89ef2051239aec9c8ee4407e18893eed)
+def g96 : Nat × Nat :=
+  (0x7a0e03683308f42d2fba50a22522dffc1e372d1c4afaa2ee58be8cea3dc9e3a6e548d44510e17e35b69fcec90bb0cfba,
+   0x7cf075e6f92c66a73f24aae7507251ad36ca7c4efd69612d18a83221bc391cb268216fe58065e57dd68fc814058c1f89)
+def g128 : Nat × Nat :=
+  (0xb084b06a5421e68d34198d2000c2a97f21141705c27d187ad7ce878286867b4606637ca9d31aa872aff5bcd5aed2e5ae,
+   0xb42bbd25be460136844cd4d7933f39adc13636b8ab80ad638d4aa48ce290ebfa9fb8a26447b2107aabbdc45f10c705e7)
+def g160 : Nat × Nat :=
+  (0xf5476afd13feb91867d413aa0938733561da9881806406032d338f18800c8452cfa699d216fb77fb474006299f95e00e,
+   0xb70e1c70a34f433542bb4154d3699e4db55e99dcbf08ecde45ce446f4257b8e75c406eeeec5628f8706871f06318b368)
+
+/-- **Precomputed `secp384k1_pre_g_192[0..3]` & `ecmult_gen_prec_table[0][0]` verification**:
+    1. `2^192 · G = preG192_0` (verified via 6 × 32 = 192 exact Jacobian doublings from `G`).
+    2. `preG192_{i+1} = preG192_i + 2 · (2^192 · G)` for `i = 0..2`.
+    3. All entries and `preGen_0_0` lie on `y² ≡ x³ + 10 (mod P)`. -/
+theorem pre_g_192_and_gen_verified :
+    jacEqAffine (jacDoublePow (Gx, Gy, 1) 32) g32 = true ∧
+    jacEqAffine (jacDoublePow (g32.1, g32.2, 1) 32) g64 = true ∧
+    jacEqAffine (jacDoublePow (g64.1, g64.2, 1) 32) g96 = true ∧
+    jacEqAffine (jacDoublePow (g96.1, g96.2, 1) 32) g128 = true ∧
+    jacEqAffine (jacDoublePow (g128.1, g128.2, 1) 32) g160 = true ∧
+    jacEqAffine (jacDoublePow (g160.1, g160.2, 1) 32) preG192_0 = true ∧
+    onCurveCheck preG192_0 = true ∧
+    onCurveCheck twoG192 = true ∧
+    onCurveCheck preG192_1 = true ∧
+    onCurveCheck preG192_2 = true ∧
+    onCurveCheck preG192_3 = true ∧
+    onCurveCheck preGen_0_0 = true ∧
+    affineDoubleCheck preG192_0 twoG192 = true ∧
+    affineAddCheck preG192_0 twoG192 preG192_1 = true ∧
+    affineAddCheck preG192_1 twoG192 preG192_2 = true ∧
+    affineAddCheck preG192_2 twoG192 preG192_3 = true := by decide
 
 /-! ### 2. Strict DER ECDSA Signature Encoding & Decoding (`src/ecdsa_impl.h`) -/
 
