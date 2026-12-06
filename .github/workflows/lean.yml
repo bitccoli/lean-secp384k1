@@ -1,0 +1,35 @@
+name: Lean 4 Formal Verification
+
+on:
+  push:
+    branches: [master, main, lean4-verification]
+  pull_request:
+
+jobs:
+  lean-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install elan & Lean 4 toolchain
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          cd lean && "$HOME/.elan/bin/elan" show
+
+      - name: Ensure zero sorry / axiom / native_decide
+        run: |
+          if grep -rnE '^\s*(sorry|axiom\b)|by\s+native_decide|\bsorry\b' lean/Secp384k1/ | grep -vE '^\S+:[0-9]+:\s*(--|/-|  )'; then
+            echo "Found forbidden sorry/axiom/native_decide!"
+            exit 1
+          fi
+
+      - name: Build Lean 4 proofs and differential reference executable
+        working-directory: lean
+        run: lake build
+
+      - name: Run C90 (64-bit & 32-bit) differential verification with VERIFY + UBSan + ASan
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq clang
+          SANITIZERS=undefined,address ./lean/c_diff/run_diff.sh
