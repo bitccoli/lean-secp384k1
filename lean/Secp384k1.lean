@@ -11,3 +11,4 @@ import Secp384k1.Protocol
 import Secp384k1.Ecmult
 import Secp384k1.Modules
 import Secp384k1.Encoding
+import Secp384k1.TablesDerHash
