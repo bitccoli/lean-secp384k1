@@ -10,3 +10,4 @@ import Secp384k1.ECPP
 import Secp384k1.Protocol
 import Secp384k1.Ecmult
 import Secp384k1.Modules
+import Secp384k1.Encoding
