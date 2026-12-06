@@ -1,0 +1,62 @@
+/*
+ * Non-static entry points for LLVM-IR symbolic equivalence verification.
+ * Compiled with `clang -O1 -S -emit-llvm -fno-vectorize -fno-slp-vectorize`
+ * and translated directly from SSA LLVM IR into Lean 4 BitVec64 theorems
+ * proving universal bit-for-bit equivalence against `Field8x52` / `Scalar6x64`.
+ */
+
+#include <stdint.h>
+#include <stddef.h>
+
+#define SECP384K1_WIDEMUL_INT128 1
+#include "secp384k1.c"
+
+void kernel_fe_normalize_weak(uint64_t *r, const uint64_t *a) {
+    secp384k1_fe x;
+    int i;
+    for (i = 0; i < 8; i++) x.n[i] = a[i];
+    secp384k1_fe_impl_normalize_weak(&x);
+    for (i = 0; i < 8; i++) r[i] = x.n[i];
+}
+
+void kernel_fe_negate_m1(uint64_t *r, const uint64_t *a) {
+    secp384k1_fe x, out;
+    int i;
+    for (i = 0; i < 8; i++) x.n[i] = a[i];
+    secp384k1_fe_impl_negate_unchecked(&out, &x, 1);
+    for (i = 0; i < 8; i++) r[i] = out.n[i];
+}
+
+void kernel_fe_add(uint64_t *r, const uint64_t *a, const uint64_t *b) {
+    secp384k1_fe x, y;
+    int i;
+    for (i = 0; i < 8; i++) { x.n[i] = a[i]; y.n[i] = b[i]; }
+    secp384k1_fe_impl_add(&x, &y);
+    for (i = 0; i < 8; i++) r[i] = x.n[i];
+}
+
+void kernel_fe_half(uint64_t *r, const uint64_t *a) {
+    secp384k1_fe x;
+    int i;
+    for (i = 0; i < 8; i++) x.n[i] = a[i];
+    secp384k1_fe_impl_half(&x);
+    for (i = 0; i < 8; i++) r[i] = x.n[i];
+}
+
+void kernel_fe_to_storage(uint64_t *r, const uint64_t *a) {
+    secp384k1_fe x;
+    secp384k1_fe_storage s;
+    int i;
+    for (i = 0; i < 8; i++) x.n[i] = a[i];
+    secp384k1_fe_impl_to_storage(&s, &x);
+    for (i = 0; i < 6; i++) r[i] = s.n[i];
+}
+
+void kernel_fe_from_storage(uint64_t *r, const uint64_t *a) {
+    secp384k1_fe x;
+    secp384k1_fe_storage s;
+    int i;
+    for (i = 0; i < 6; i++) s.n[i] = a[i];
+    secp384k1_fe_impl_from_storage(&x, &s);
+    for (i = 0; i < 8; i++) r[i] = x.n[i];
+}
