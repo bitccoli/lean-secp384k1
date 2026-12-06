@@ -90,7 +90,7 @@ int main(void) {
     long n_ecpp = 0, n_fe_nw = 0, n_fe_n = 0, n_fe_nz = 0, n_fe_add = 0, n_fe_neg = 0;
     long n_fe_half = 0, n_fe_mul = 0, n_fe_sqr = 0, n_fe_st = 0;
     long n_sc_flags = 0, n_sc_add = 0, n_sc_neg = 0, n_sc_half = 0, n_sc_mul = 0, n_sc_split = 0;
-    long n_grp_dbl = 0, n_grp_add = 0, n_grp_add_ge = 0;
+    long n_grp_dbl = 0, n_grp_add = 0, n_grp_add_ge = 0, n_grp_add_ge_ct = 0, n_fe_sqrt = 0;
     int saw_end = 0;
 
     while (scanf("%63s", cmd) == 1) {
@@ -272,6 +272,44 @@ int main(void) {
             check_fe_eq("GRP_ADD_GE_VAR.y", n_grp_add_ge, r.y.n, ey);
             check_fe_eq("GRP_ADD_GE_VAR.z", n_grp_add_ge, r.z.n, ez);
             n_grp_add_ge++;
+        } else if (strcmp(cmd, "FE_SQRT") == 0) {
+            secp384k1_fe a, r;
+            uint64_t exp[8];
+            int exp_ok = 0, got_ok = 0;
+            if (!read_fe(&a, 1, 1) || !read_fe_limbs(exp) || scanf("%d", &exp_ok) != 1) return 1;
+            got_ok = secp384k1_fe_sqrt(&r, &a);
+            secp384k1_fe_normalize(&r);
+            if (got_ok != exp_ok) {
+                fprintf(stderr, "MISMATCH FE_SQRT ok #%ld: got=%d exp=%d\n", n_fe_sqrt, got_ok, exp_ok);
+                return 1;
+            }
+            check_fe_eq("FE_SQRT", n_fe_sqrt++, r.n, exp);
+        } else if (strcmp(cmd, "GRP_ADD_GE") == 0) {
+            secp384k1_gej a, r;
+            secp384k1_ge b;
+            uint64_t ex[8], ey[8], ez[8];
+            int a_inf = 0, exp_inf = 0;
+            b.infinity = 0;
+            if (scanf("%d", &a_inf) != 1 ||
+                !read_fe(&a.x, 1, 1) || !read_fe(&a.y, 1, 1) || !read_fe(&a.z, 1, 1) ||
+                !read_fe(&b.x, 1, 1) || !read_fe(&b.y, 1, 1) ||
+                scanf("%d", &exp_inf) != 1 ||
+                !read_fe_limbs(ex) || !read_fe_limbs(ey) || !read_fe_limbs(ez)) return 1;
+            a.infinity = a_inf;
+            secp384k1_gej_add_ge(&r, &a, &b);
+            if (r.infinity != exp_inf) {
+                fprintf(stderr, "MISMATCH GRP_ADD_GE inf #%ld: got=%d exp=%d\n", n_grp_add_ge_ct, r.infinity, exp_inf);
+                return 1;
+            }
+            if (!exp_inf) {
+                secp384k1_fe_normalize(&r.x);
+                secp384k1_fe_normalize(&r.y);
+                secp384k1_fe_normalize(&r.z);
+                check_fe_eq("GRP_ADD_GE.x", n_grp_add_ge_ct, r.x.n, ex);
+                check_fe_eq("GRP_ADD_GE.y", n_grp_add_ge_ct, r.y.n, ey);
+                check_fe_eq("GRP_ADD_GE.z", n_grp_add_ge_ct, r.z.n, ez);
+            }
+            n_grp_add_ge_ct++;
         } else if (strcmp(cmd, "END") == 0) {
             saw_end = 1;
             break;
@@ -288,11 +326,11 @@ int main(void) {
 
     printf("ALL C-TO-LEAN DIFFERENTIAL TESTS PASSED (VERIFY + UBSan):\n");
     printf("  ECPP steps:     %ld (P, N, Q_TWIST)\n", n_ecpp);
-    printf("  field_8x52:     norm_weak=%ld norm=%ld norm_zero=%ld add=%ld neg=%ld half=%ld mul=%ld sqr=%ld storage=%ld\n",
-           n_fe_nw, n_fe_n, n_fe_nz, n_fe_add, n_fe_neg, n_fe_half, n_fe_mul, n_fe_sqr, n_fe_st);
+    printf("  field_8x52:     norm_weak=%ld norm=%ld norm_zero=%ld add=%ld neg=%ld half=%ld mul=%ld sqr=%ld sqrt=%ld storage=%ld\n",
+           n_fe_nw, n_fe_n, n_fe_nz, n_fe_add, n_fe_neg, n_fe_half, n_fe_mul, n_fe_sqr, n_fe_sqrt, n_fe_st);
     printf("  scalar_6x64:    flags=%ld add=%ld neg=%ld half=%ld mul=%ld split_lambda=%ld\n",
            n_sc_flags, n_sc_add, n_sc_neg, n_sc_half, n_sc_mul, n_sc_split);
-    printf("  group Jacobian: double=%ld add_var=%ld add_ge_var=%ld\n",
-           n_grp_dbl, n_grp_add, n_grp_add_ge);
+    printf("  group Jacobian: double=%ld add_var=%ld add_ge_var=%ld add_ge_ct=%ld\n",
+           n_grp_dbl, n_grp_add, n_grp_add_ge, n_grp_add_ge_ct);
     return 0;
 }

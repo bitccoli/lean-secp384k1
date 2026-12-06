@@ -371,4 +371,125 @@ theorem glvEndo_addVar_mod (m beta : Int) (a b : Gej)
       -(beta ^ 3 - 1) * (-(b.y * a.z ^ 2 * a.z) + a.y * b.z ^ 2 * b.z) ^ 3 := by grind
     exact ⟨-k * (-(b.y * a.z ^ 2 * a.z) + a.y * b.z ^ 2 * b.z) ^ 3, by rw [hdiff, hk]; grind⟩
 
+/-! ### 6. Branchless Constant-Time `secp384k1_gej_add_ge` (Brier–Joye, `src/group_impl.h:780-893`)
+
+In `src/group_impl.h:837-887`:
+- `U1 = a.x`, `U2 = b.x * a.z^2`, `S1 = a.y`, `S2 = b.y * a.z^3`
+- `T = U1 + U2`, `M = S1 + S2`, `R = T^2 - U1 * U2 = U1^2 + U1*U2 + U2^2`
+- If `M ≠ 0` (`degenerate = false`): `Ralt = R`, `Malt = M`, `N = M^4`
+- If `M = 0` (`degenerate = true`):  `Ralt = 2*S1`, `Malt = U1 - U2`, `N = 0`
+- `Q = -T * Malt^2`
+- `X3 = Ralt^2 + Q`
+- `2 * Y3 = -(Ralt * (2 * X3 + Q) + N)`
+- `Z3 = a.z * Malt`
+-/
+
+/-- Cleared-denominator (scaled by 2 in `Y3`, i.e., `(4*X3, 8*Y3, 2*Z3)` or
+    directly `(X3, 2*Y3, Z3)`) model of the normal branch (`M = S1 + S2 ≠ 0`)
+    of `secp384k1_gej_add_ge`. -/
+def gejAddGeNormalScaled (a : Gej) (b : Ge) : Gej :=
+  let zz := a.z ^ 2
+  let u1 := a.x
+  let u2 := b.x * zz
+  let s1 := a.y
+  let s2 := b.y * zz * a.z
+  let t := u1 + u2
+  let m := s1 + s2
+  let rr := t ^ 2 - u1 * u2
+  let q := -t * m ^ 2
+  let x3 := rr ^ 2 + q
+  let y3_2 := -(rr * (2 * x3 + q) + m ^ 4)
+  let z3 := a.z * m
+  -- Scale `(x3, y3_2 / 2, z3)` by `2` in Z -> `(4*x3, 4*y3_2, 2*z3)`
+  ⟨4 * x3, 4 * y3_2, 2 * z3⟩
+
+/-- Cleared-denominator model of the degenerate branch (`M = S1 + S2 = 0`)
+    of `secp384k1_gej_add_ge`. -/
+def gejAddGeDegenerateScaled (a : Gej) (b : Ge) : Gej :=
+  let zz := a.z ^ 2
+  let u1 := a.x
+  let u2 := b.x * zz
+  let s1 := a.y
+  let t := u1 + u2
+  let rr_alt := 2 * s1
+  let m_alt := u1 - u2
+  let q := -t * m_alt ^ 2
+  let x3 := rr_alt ^ 2 + q
+  let y3_2 := -(rr_alt * (2 * x3 + q))
+  let z3 := a.z * m_alt
+  ⟨4 * x3, 4 * y3_2, 2 * z3⟩
+
+/-- **Curve preservation for `secp384k1_gej_add_ge` (normal branch `S1 + S2 ≠ 0`)**.
+    Exact polynomial identity over `ℤ`! -/
+theorem gejAddGeNormalScaled_onCurve (b_coeff : Int) (a : Gej) (b : Ge)
+    (ha : a.OnCurve b_coeff) (hb : b.OnCurve b_coeff) :
+    (gejAddGeNormalScaled a b).OnCurve b_coeff := by
+  unfold Gej.OnCurve Ge.OnCurve gejAddGeNormalScaled at *
+  dsimp only
+  have hs2 : (b.y * a.z ^ 2 * a.z) ^ 2 = (b.x * a.z ^ 2) ^ 3 + b_coeff * a.z ^ 6 := by grind
+  grind
+
+/-- **Doubling equivalence for `secp384k1_gej_add_ge` (normal branch)**:
+    When `a` and `b` represent the same point (`U1 = U2` and `S1 = S2`),
+    `gejAddGeNormalScaled a b` equals `gejDoubleScaled a` up to Jacobian Z-scaling by `2`
+    (i.e. `r_normal.x = 4 * r_dbl.x`, `r_normal.y = 8 * r_dbl.y`, `r_normal.z = 2 * r_dbl.z`?
+    Actually `M = 2*S1 = 2*a.y`, `R = 3*a.x^2`, so `gejAddGeNormalScaled = (4*x3_dbl_scaled, 8*y3_dbl_scaled, 2*z3_dbl_scaled)`!). -/
+theorem gejAddGeNormalScaled_eq_double (a : Gej) (b : Ge)
+    (hx : b.x * a.z ^ 2 = a.x) (hy : b.y * a.z ^ 2 * a.z = a.y) :
+    let r := gejAddGeNormalScaled a b
+    let d := gejDoubleScaled a
+    r.x = 4 * d.x ∧ r.y = 8 * d.y ∧ r.z = 2 * d.z := by
+  dsimp only [gejAddGeNormalScaled, gejDoubleScaled]
+  rw [hx, hy]
+  refine ⟨by grind, by grind, by grind⟩
+
+/-- **Addition equivalence for `secp384k1_gej_add_ge` (normal branch)**:
+    Whenever `a` and `b` lie on `y² = x³ + b_coeff`, the Brier–Joye slope `R / M`
+    equals the chord slope `(S1 - S2) / (U1 - U2)` because
+    `R * (U1 - U2) = U1³ - U2³ = S1² - S2² = M * (S1 - S2)`. -/
+theorem gejAddGeNormal_slope_equiv (b_coeff : Int) (a : Gej) (b : Ge)
+    (ha : a.OnCurve b_coeff) (hb : b.OnCurve b_coeff) :
+    let u1 := a.x
+    let u2 := b.x * a.z ^ 2
+    let s1 := a.y
+    let s2 := b.y * a.z ^ 2 * a.z
+    let rr := (u1 + u2) ^ 2 - u1 * u2
+    let m := s1 + s2
+    rr * (u1 - u2) = m * (s1 - s2) := by
+  unfold Gej.OnCurve Ge.OnCurve at *
+  dsimp only
+  have hs2 : (b.y * a.z ^ 2 * a.z) ^ 2 = (b.x * a.z ^ 2) ^ 3 + b_coeff * a.z ^ 6 := by grind
+  grind
+
+/-- **Degenerate branch (`S1 + S2 = 0`) equivalence with `gejAddGeVar`**:
+    When `S1 + S2 = 0` (`s2 = -s1`), `gejAddGeDegenerateScaled a b` equals
+    `(gejAddGeVar a b).1` up to Jacobian Z-scaling by `-2` (`(4*X, -8*Y, -2*Z)`),
+    and in particular preserves the curve equation! -/
+theorem gejAddGeDegenerateScaled_eq_addGeVar (a : Gej) (b : Ge)
+    (hdeg : a.y + b.y * a.z ^ 2 * a.z = 0) :
+    let r := gejAddGeDegenerateScaled a b
+    let v := (gejAddGeVar a b).1
+    r.x = 4 * v.x ∧ r.y = -8 * v.y ∧ r.z = -2 * v.z := by
+  dsimp only [gejAddGeDegenerateScaled, gejAddGeVar]
+  refine ⟨by grind, by grind, by grind⟩
+
+/-- **Curve preservation for `secp384k1_gej_add_ge` (degenerate branch `S1 + S2 = 0`)**. -/
+theorem gejAddGeDegenerateScaled_onCurve (b_coeff : Int) (a : Gej) (b : Ge)
+    (ha : a.OnCurve b_coeff) (hb : b.OnCurve b_coeff)
+    (hdeg : a.y + b.y * a.z ^ 2 * a.z = 0) :
+    (gejAddGeDegenerateScaled a b).OnCurve b_coeff := by
+  have hv := gejAddGeVar_onCurve b_coeff a b ha hb
+  have ⟨hx, hy, hz⟩ := gejAddGeDegenerateScaled_eq_addGeVar a b hdeg
+  unfold Gej.OnCurve at *
+  grind
+
+/-- **Inverse case (`a = -b`) for `secp384k1_gej_add_ge`**:
+    When `U1 = U2` and `S1 + S2 = 0`, `Malt = U1 - U2 = 0`, so `Z3 = 0`
+    (which causes `r->infinity = secp384k1_fe_normalizes_to_zero(&r->z)` to set `infinity = 1`). -/
+theorem gejAddGeDegenerateScaled_inv_z_zero (a : Gej) (b : Ge)
+    (hx : b.x * a.z ^ 2 = a.x) :
+    (gejAddGeDegenerateScaled a b).z = 0 := by
+  dsimp only [gejAddGeDegenerateScaled]
+  rw [hx]; grind
+
 end Secp384k1.GroupFormulas

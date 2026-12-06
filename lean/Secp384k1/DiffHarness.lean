@@ -12,6 +12,7 @@
 -/
 import Secp384k1.Params
 import Secp384k1.Field8x52
+import Secp384k1.FieldSqrt
 import Secp384k1.Scalar6x64
 import Secp384k1.CurveProofs
 import Secp384k1.GroupFormulas
@@ -128,6 +129,29 @@ def gejAddVarModP (a b : GroupFormulas.Gej) : GroupFormulas.Gej :=
 
 def gejAddGeVarModP (a : GroupFormulas.Gej) (b : GroupFormulas.Ge) : GroupFormulas.Gej :=
   gejModP (GroupFormulas.gejAddGeVar a b).1
+
+/-- Exact mod-P model of branchless `secp384k1_gej_add_ge` (`src/group_impl.h:837-893`).
+    Returns `(rx, ry, rz, isInfinity)`. -/
+def gejAddGeModP (a : GroupFormulas.Gej) (aInf : Bool) (b : GroupFormulas.Ge) : GroupFormulas.Gej × Bool :=
+  if aInf then (⟨modP b.x, modP b.y, 1⟩, false)
+  else
+    let zz := modP (a.z * a.z)
+    let u1 := modP a.x
+    let u2 := modP (b.x * zz)
+    let s1 := modP a.y
+    let s2 := modP (b.y * zz * a.z)
+    let t := modP (u1 + u2)
+    let m := modP (s1 + s2)
+    let rr := modP (t * t - u1 * u2)
+    let deg := m == 0
+    let rrAlt := if deg then modP (2 * s1) else rr
+    let mAlt := if deg then modP (u1 - u2) else m
+    let n := if deg then 0 else modP (mAlt * mAlt * mAlt * mAlt)
+    let q := modP (-t * mAlt * mAlt)
+    let x3 := modP (rrAlt * rrAlt + q)
+    let y3 := modP (-(rrAlt * (2 * x3 + q) + n) * INV2_P)
+    let z3 := modP (a.z * mAlt)
+    (⟨x3, y3, z3⟩, z3 == 0)
 
 end Secp384k1.DiffHarness
 
@@ -278,6 +302,40 @@ def main : IO UInt32 := do
     let addVar := gejAddVarModP cur phiG
     IO.println s!"GRP_ADD_VAR {fmtFe (feOfIntModP cur.x)} {fmtFe (feOfIntModP cur.y)} {fmtFe (feOfIntModP cur.z)} {fmtFe (feOfIntModP phiG.x)} {fmtFe (feOfIntModP phiG.y)} {fmtFe (feOfIntModP phiG.z)} {fmtFe (feOfIntModP addVar.x)} {fmtFe (feOfIntModP addVar.y)} {fmtFe (feOfIntModP addVar.z)}"
     cur := addGe
+
+  -- 4b. Field sqrt tests (quadratic residues + non-residues + 0 + 1 + Gx^3+10)
+  let sqrtInputs : List Field8x52.Fe8x52 := [
+    ⟨0,0,0,0,0,0,0,0⟩,
+    feOfNat 1,
+    feOfNat 4,
+    feOfNat ((Gx * Gx * Gx + B) % P),
+    feOfNat (P - 1),
+    feOfNat (P - B),
+    feOfNat Gx,
+    feOfNat Gy
+  ]
+  for a in sqrtInputs do
+    let (r, ok) := FieldSqrt.feSqrt8x52 a
+    let rNorm := Field8x52.normalize r
+    let okBit := if ok then 1 else 0
+    IO.println s!"FE_SQRT {fmtFe a} {fmtFe rNorm} {okBit}"
+
+  -- 4c. Branchless `secp384k1_gej_add_ge` tests:
+  -- distinct points, doubling (a == b), inverse (a == -b), degenerate non-inverse (φ(G) + (-G)), and a=∞
+  let negGAff : GroupFormulas.Ge := ⟨(Gx : Int), modP (-(Gy : Int))⟩
+  let addGeCases : List (GroupFormulas.Gej × Bool × GroupFormulas.Ge) := [
+    (gJ, false, gAff),                                -- doubling: G + G
+    (gJ, false, negGAff),                             -- inverse: G + (-G) = ∞
+    (phiG, false, negGAff),                           -- degenerate non-inverse: y1 = -y2, x1 = β*x2
+    (⟨0, 0, 0⟩, true, gAff),                          -- a = ∞ -> b
+    (cur, false, gAff),                               -- distinct general Jacobian + affine
+    (gejDoubleModP cur, false, negGAff)               -- distinct general Jacobian + (-G)
+  ]
+  for (aj, aInf, bAff) in addGeCases do
+    let (rj, rInf) := gejAddGeModP aj aInf bAff
+    let aInfBit := if aInf then 1 else 0
+    let rInfBit := if rInf then 1 else 0
+    IO.println s!"GRP_ADD_GE {aInfBit} {fmtFe (feOfIntModP aj.x)} {fmtFe (feOfIntModP aj.y)} {fmtFe (feOfIntModP aj.z)} {fmtFe (feOfIntModP bAff.x)} {fmtFe (feOfIntModP bAff.y)} {rInfBit} {fmtFe (feOfIntModP rj.x)} {fmtFe (feOfIntModP rj.y)} {fmtFe (feOfIntModP rj.z)}"
 
   IO.println "END"
   return 0
