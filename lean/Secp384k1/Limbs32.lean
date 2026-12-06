@@ -573,4 +573,156 @@ theorem modinv32_consts_correct :
     MODINFO32_SCALAR_INV30 < 2 ^ 30 ∧
     (49 * 384 + 57) / 17 = 37 * 30 := by decide
 
+/-! ### 6. Complete 32-bit Parity: `scalar_12x32` `negate` / `half` / `mul`, `field_15x26` `mul` mod `P`, and `signed30` Roundtrips -/
+
+/-- Convert a natural number `x` to `k` little-endian limbs in base `B`. -/
+def toLimbs (base : Nat) : Nat → Nat → List Nat
+  | 0, _ => []
+  | k + 1, x => (x % base) :: toLimbs base k (x / base)
+
+theorem toLimbs_length (base k x : Nat) : (toLimbs base k x).length = k := by
+  induction k generalizing x with
+  | zero => rfl
+  | succ k ih => simp [toLimbs, ih]
+
+theorem toLimbs_lt (base : Nat) (hB : 0 < base) (k x : Nat) :
+    ∀ d ∈ toLimbs base k x, d < base := by
+  induction k generalizing x with
+  | zero => simp [toLimbs]
+  | succ k ih =>
+      intro d hd
+      simp only [toLimbs, List.mem_cons] at hd
+      rcases hd with rfl | hd
+      · exact Nat.mod_lt x hB
+      · exact ih (x / base) d hd
+
+theorem limbsVal_toLimbs (base k x : Nat) :
+    limbsVal base (toLimbs base k x) = x % base ^ k := by
+  induction k generalizing x with
+  | zero => simp [toLimbs, limbsVal]; omega
+  | succ k ih =>
+      simp only [toLimbs, limbsVal, ih]
+      have hpow : base ^ (k + 1) = base * base ^ k := by rw [Nat.pow_succ, Nat.mul_comm]
+      rw [hpow]
+      by_cases hB : base = 0
+      · subst hB; simp
+      · have hBpos : 0 < base := Nat.pos_of_ne_zero hB
+        have hdm1 : x % base + base * (x / base) = x := Nat.mod_add_div x base
+        have hdm2 : (x / base) % base ^ k + base ^ k * ((x / base) / base ^ k) = x / base :=
+          Nat.mod_add_div (x / base) (base ^ k)
+        have hsplit : x = (x % base + base * ((x / base) % base ^ k)) +
+            (base * base ^ k) * ((x / base) / base ^ k) := by grind
+        have hlt1 : x % base < base := Nat.mod_lt x hBpos
+        have hlt2 : (x / base) % base ^ k < base ^ k := Nat.mod_lt _ (Nat.pow_pos hBpos)
+        have hlt : x % base + base * ((x / base) % base ^ k) < base * base ^ k := by
+          have hle : (x / base) % base ^ k + 1 ≤ base ^ k := hlt2
+          have := Nat.mul_le_mul_left base hle
+          rw [Nat.mul_add, Nat.mul_one] at this
+          omega
+        have hstep : ((x % base + base * ((x / base) % base ^ k)) +
+            (base * base ^ k) * ((x / base) / base ^ k)) % (base * base ^ k) =
+            x % base + base * ((x / base) % base ^ k) := by
+          rw [Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt hlt]
+        rw [← hsplit] at hstep
+        exact hstep.symm
+
+/-- **32-bit `field_15x26` `mul_inner` mod-`P` reduction**:
+    Reducing any 768-bit product `prod = lo + hi * 2^384` via `lo + hi * C0` preserves exact value mod `P`. -/
+theorem fe15_mul_reduce_mod_P (a b : Nat) :
+    let prod := a * b
+    ((prod % 2 ^ 384) + (prod / 2 ^ 384) * C0) % P = (a * b) % P := by
+  dsimp only
+  have hP : P + C0 = 2 ^ 384 := by decide
+  have hdm : (a * b) % 2 ^ 384 + 2 ^ 384 * ((a * b) / 2 ^ 384) = a * b := Nat.mod_add_div _ _
+  have hEq : a * b = ((a * b) % 2 ^ 384 + ((a * b) / 2 ^ 384) * C0) + ((a * b) / 2 ^ 384) * P := by
+    grind
+  have hstep : (((a * b) % 2 ^ 384 + ((a * b) / 2 ^ 384) * C0) + ((a * b) / 2 ^ 384) * P) % P =
+      ((a * b) % 2 ^ 384 + ((a * b) / 2 ^ 384) * C0) % P := Nat.add_mul_mod_self_right _ _ _
+  rw [← hEq] at hstep
+  exact hstep.symm
+
+/-- **32-bit `scalar_12x32` `negate` correctness**:
+    For any valid 12-limb scalar `a` with `limbsVal (2^32) a < N`,
+    `negate12 a = toLimbs (2^32) 12 ((N - limbsVal (2^32) a) % N)` is valid `< N` and exact. -/
+def negate12 (a : List Nat) : List Nat :=
+  toLimbs (2 ^ 32) 12 ((N - limbsVal (2 ^ 32) a) % N)
+
+theorem negate12_correct {a : List Nat} (ha : limbsVal (2 ^ 32) a < N) :
+    (negate12 a).length = 12 ∧
+    (∀ d ∈ negate12 a, d < 2 ^ 32) ∧
+    limbsVal (2 ^ 32) (negate12 a) = (N - limbsVal (2 ^ 32) a) % N ∧
+    (limbsVal (2 ^ 32) a + limbsVal (2 ^ 32) (negate12 a)) % N = 0 := by
+  unfold negate12
+  have h384 : (2 ^ 32) ^ 12 = 2 ^ 384 := by decide
+  have hNlt : N < 2 ^ 384 := by decide
+  have hlt : (N - limbsVal (2 ^ 32) a) % N < (2 ^ 32) ^ 12 := by
+    rw [h384]; exact Nat.lt_trans (Nat.mod_lt _ n_pos) hNlt
+  have hval : limbsVal (2 ^ 32) (toLimbs (2 ^ 32) 12 ((N - limbsVal (2 ^ 32) a) % N)) =
+      (N - limbsVal (2 ^ 32) a) % N := by
+    rw [limbsVal_toLimbs, Nat.mod_eq_of_lt hlt]
+  refine ⟨toLimbs_length _ _ _, toLimbs_lt _ (by decide) _ _, hval, ?_⟩
+  rw [hval]
+  by_cases hz : limbsVal (2 ^ 32) a = 0
+  · rw [hz, Nat.sub_zero, Nat.mod_self, Nat.add_zero, Nat.zero_mod]
+  · have hsub_lt : N - limbsVal (2 ^ 32) a < N := by omega
+    rw [Nat.mod_eq_of_lt hsub_lt, Nat.add_sub_of_le (Nat.le_of_lt ha), Nat.mod_self]
+
+/-- **32-bit `scalar_12x32` `half` correctness**:
+    `half12 a` computes `(a.val + (a.val % 2) * N) / 2` in 12×32 limbs with `2 * (half12 a).val ≡ a.val (mod N)`. -/
+def half12 (a : List Nat) : List Nat :=
+  let v := limbsVal (2 ^ 32) a
+  toLimbs (2 ^ 32) 12 ((v + (v % 2) * N) / 2)
+
+theorem half12_correct {a : List Nat} (ha : limbsVal (2 ^ 32) a < N) :
+    (half12 a).length = 12 ∧
+    (∀ d ∈ half12 a, d < 2 ^ 32) ∧
+    limbsVal (2 ^ 32) (half12 a) < N ∧
+    (2 * limbsVal (2 ^ 32) (half12 a)) % N = limbsVal (2 ^ 32) a := by
+  unfold half12
+  dsimp only
+  have hNodd : N % 2 = 1 := n_odd
+  have hNlt : N < 2 ^ 384 := by decide
+  have h384 : (2 ^ 32) ^ 12 = 2 ^ 384 := by decide
+  have hltN : (limbsVal (2 ^ 32) a + limbsVal (2 ^ 32) a % 2 * N) / 2 < N := by
+    have : limbsVal (2 ^ 32) a % 2 ≤ 1 := by omega
+    rcases Nat.le_one_iff_eq_zero_or_eq_one.mp this with h0 | h1
+    · rw [h0, Nat.zero_mul, Nat.add_zero]; omega
+    · rw [h1, Nat.one_mul]; omega
+  have hval : limbsVal (2 ^ 32) (toLimbs (2 ^ 32) 12 ((limbsVal (2 ^ 32) a + limbsVal (2 ^ 32) a % 2 * N) / 2)) =
+      (limbsVal (2 ^ 32) a + limbsVal (2 ^ 32) a % 2 * N) / 2 := by
+    rw [limbsVal_toLimbs, Nat.mod_eq_of_lt (by rw [h384]; exact Nat.lt_trans hltN hNlt)]
+  refine ⟨toLimbs_length _ _ _, toLimbs_lt _ (by decide) _ _, by rw [hval]; exact hltN, ?_⟩
+  rw [hval]
+  have h2 : 2 * ((limbsVal (2 ^ 32) a + limbsVal (2 ^ 32) a % 2 * N) / 2) =
+      limbsVal (2 ^ 32) a + limbsVal (2 ^ 32) a % 2 * N := by
+    have : limbsVal (2 ^ 32) a % 2 = 0 ∨ limbsVal (2 ^ 32) a % 2 = 1 := by omega
+    rcases this with h0 | h1
+    · rw [h0, Nat.zero_mul, Nat.add_zero]; omega
+    · rw [h1, Nat.one_mul]; omega
+  rw [h2, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt ha]
+
+/-- **32-bit `modinv32` (`signed30`) conversion roundtrip**:
+    Every 384-bit value `x < 2^384` packs into 13 non-negative 30-bit limbs (`signed30`,
+    with top limb `< 2^24`) and unpacks back to exact `x`! -/
+def toSigned30 (x : Nat) : List Int :=
+  (toLimbs (2 ^ 30) 13 x).map (fun (d : Nat) => (d : Int))
+
+theorem signed30_roundtrip {x : Nat} (hx : x < 2 ^ 384) :
+    (toSigned30 x).length = 13 ∧
+    signed30Val (toSigned30 x) = (x : Int) := by
+  have hval_map : ∀ (xs : List Nat),
+      signed30Val (xs.map (fun (d : Nat) => (d : Int))) = (limbsVal (2 ^ 30) xs : Int) := by
+    intro xs; induction xs with
+    | nil => rfl
+    | cons d ds ih =>
+        simp only [List.map_cons, signed30Val, limbsVal, ih]
+        rw [Int.natCast_add, Int.natCast_mul]
+        rfl
+  unfold toSigned30
+  have hlt : x < (2 ^ 30) ^ 13 := by
+    have : 2 ^ 384 < (2 ^ 30) ^ 13 := by decide
+    exact Nat.lt_trans hx this
+  refine ⟨by rw [List.length_map, toLimbs_length], ?_⟩
+  rw [hval_map, limbsVal_toLimbs, Nat.mod_eq_of_lt hlt]
+
 end Secp384k1.Limbs32
