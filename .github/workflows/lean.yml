@@ -34,6 +34,11 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq clang
           SANITIZERS=undefined,address ./lean/c_diff/run_diff.sh
 
+      - name: Verify live C90 LLVM-IR -> Lean 4 BitVec64 equivalence
+        run: |
+          python3 lean/c_equiv/llvm_to_lean.py
+          cd lean && lake build Secp384k1.LlvmEquiv
+
   lean-mathlib:
     runs-on: ubuntu-latest
     steps:
