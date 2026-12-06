@@ -104,12 +104,28 @@ static void check_sc32_eq(const char *tag, long idx, const secp384k1_scalar *got
     }
 }
 
+static int read_hex_bytes32(unsigned char *out, size_t n) {
+    char buf[256];
+    size_t i;
+    if (n * 2 >= sizeof(buf)) return 0;
+    if (scanf("%255s", buf) != 1 || strlen(buf) != n * 2) return 0;
+    for (i = 0; i < n; i++) {
+        unsigned int byte = 0;
+        if (sscanf(buf + 2 * i, "%02x", &byte) != 1) return 0;
+        out[i] = (unsigned char)byte;
+    }
+    return 1;
+}
+
 int main(void) {
     char cmd[64];
     long n_fe_sqrt = 0, n_fe_inv = 0;
     long n_sc_flags = 0, n_sc_add = 0, n_sc_neg = 0, n_sc_half = 0, n_sc_mul = 0, n_sc_inv = 0, n_sc_split = 0;
     long n_grp_dbl = 0, n_grp_add = 0, n_grp_add_ge = 0, n_grp_add_ge_ct = 0;
+    long n_b48 = 0, n_der = 0, n_ecmult = 0, n_ecdsa = 0;
+    secp384k1_context *ctx = secp384k1_context_create(SECP384K1_CONTEXT_NONE);
     int saw_end = 0;
+    if (!ctx) return 1;
 
     while (scanf("%63s", cmd) == 1) {
         if (strcmp(cmd, "ECPP_OK") == 0) {
@@ -239,6 +255,50 @@ int main(void) {
                 check_fe32_eq("GRP_ADD_GE.z", n_grp_add_ge_ct, &r.z, ez);
             }
             n_grp_add_ge_ct++;
+        } else if (strcmp(cmd, "FE_B48") == 0) {
+            secp384k1_fe a; unsigned char exp[48], got[48];
+            if (!read_fe_norm32(&a) || !read_hex_bytes32(exp, 48)) return 1;
+            secp384k1_fe_get_b48(got, &a);
+            if (memcmp(got, exp, 48) != 0) return 1;
+            n_b48++;
+        } else if (strcmp(cmd, "SC_B48") == 0) {
+            secp384k1_scalar a; unsigned char exp[48], got[48];
+            if (!read_sc32(&a) || !read_hex_bytes32(exp, 48)) return 1;
+            secp384k1_scalar_get_b48(got, &a);
+            if (memcmp(got, exp, 48) != 0) return 1;
+            n_b48++;
+        } else if (strcmp(cmd, "DER_SIG") == 0) {
+            secp384k1_scalar r, s, pr, ps;
+            unsigned char exp[128], got[128];
+            size_t exp_len = 0, got_len = sizeof(got);
+            if (!read_sc32(&r) || !read_sc32(&s) || scanf("%zu", &exp_len) != 1 ||
+                !read_hex_bytes32(exp, exp_len)) return 1;
+            if (!secp384k1_ecdsa_sig_serialize(got, &got_len, &r, &s)) return 1;
+            if (got_len != exp_len || memcmp(got, exp, exp_len) != 0) return 1;
+            if (!secp384k1_ecdsa_sig_parse(&pr, &ps, got, got_len)) return 1;
+            check_sc32_eq("DER_R", n_der, &pr, &r);
+            check_sc32_eq("DER_S", n_der++, &ps, &s);
+        } else if (strcmp(cmd, "ECMULT_GEN") == 0) {
+            secp384k1_scalar k;
+            secp384k1_ge ga;
+            unsigned char ex[48], ey[48], gx[48], gy[48];
+            if (!read_sc32(&k) || !read_hex_bytes32(ex, 48) || !read_hex_bytes32(ey, 48)) return 1;
+            secp384k1_ecmult_gen_ge(&ctx->ecmult_gen_ctx, &ga, &k);
+            secp384k1_fe_normalize(&ga.x); secp384k1_fe_normalize(&ga.y);
+            secp384k1_fe_get_b48(gx, &ga.x); secp384k1_fe_get_b48(gy, &ga.y);
+            if (memcmp(gx, ex, 48) != 0 || memcmp(gy, ey, 48) != 0) return 1;
+            n_ecmult++;
+        } else if (strcmp(cmd, "ECDSA_SV") == 0) {
+            secp384k1_scalar d, k, m, exp_r, exp_s, got_r, got_s;
+            secp384k1_ge qa; int recid = 0;
+            if (!read_sc32(&d) || !read_sc32(&k) || !read_sc32(&m) ||
+                !read_sc32(&exp_r) || !read_sc32(&exp_s)) return 1;
+            if (!secp384k1_ecdsa_sig_sign(&ctx->ecmult_gen_ctx, &got_r, &got_s, &d, &m, &k, &recid)) return 1;
+            check_sc32_eq("ECDSA_R", n_ecdsa, &got_r, &exp_r);
+            check_sc32_eq("ECDSA_S", n_ecdsa, &got_s, &exp_s);
+            secp384k1_ecmult_gen_ge(&ctx->ecmult_gen_ctx, &qa, &d);
+            if (!secp384k1_ecdsa_sig_verify(&got_r, &got_s, &qa, &m)) return 1;
+            n_ecdsa++;
         } else if (strcmp(cmd, "END") == 0) {
             saw_end = 1;
             break;
@@ -249,11 +309,14 @@ int main(void) {
     }
 
     if (!saw_end) return 1;
+    secp384k1_context_destroy(ctx);
     printf("ALL 32-BIT (field_15x26 + scalar_12x32 + modinv32) DIFFERENTIAL TESTS PASSED:\n");
     printf("  field_15x26:    sqrt=%ld inv=%ld\n", n_fe_sqrt, n_fe_inv);
     printf("  scalar_12x32:   flags=%ld add=%ld neg=%ld half=%ld mul=%ld inv=%ld split_lambda=%ld\n",
            n_sc_flags, n_sc_add, n_sc_neg, n_sc_half, n_sc_mul, n_sc_inv, n_sc_split);
     printf("  group Jacobian: double=%ld add_var=%ld add_ge_var=%ld add_ge_ct=%ld\n",
            n_grp_dbl, n_grp_add, n_grp_add_ge, n_grp_add_ge_ct);
+    printf("  enc/protocols:  b48=%ld der_sig=%ld ecmult_gen=%ld ecdsa_sign+verify=%ld\n",
+           n_b48, n_der, n_ecmult, n_ecdsa);
     return 0;
 }

@@ -18,6 +18,8 @@ import Secp384k1.Modinv64
 import Secp384k1.CurveProofs
 import Secp384k1.GroupFormulas
 import Secp384k1.ECPP
+import Secp384k1.Encoding
+import Secp384k1.TablesDerHash
 
 namespace Secp384k1.DiffHarness
 
@@ -58,6 +60,18 @@ def fmtSc (a : Scalar6x64.Scalar6x64) : String :=
     toHex64 a.d0, toHex64 a.d1, toHex64 a.d2,
     toHex64 a.d3, toHex64 a.d4, toHex64 a.d5
   ]
+
+def toHexByte (b : Nat) : String :=
+  String.ofList [hexChar ((b / 16) % 16), hexChar (b % 16)]
+
+def fmtBytes (bs : List Nat) : String :=
+  String.join (bs.map toHexByte)
+
+/-- Exact affine scalar multiplication `k • (Gx, Gy)` over `𝔽_P` via `ECPP.ecMulZmod`. -/
+def mulG (k : Nat) : Option (Nat × Nat) :=
+  match ECPP.ecMulZmod k (some (Gx, Gy)) 0 P with
+  | some pt => pt
+  | none => none
 
 def feOfNat (x : Nat) : Field8x52.Fe8x52 :=
   let x := x % P
@@ -363,6 +377,43 @@ def main : IO UInt32 := do
   for a in scInvList do
     let inv := match ECPP.modInv a.val N with | some v => scOfNat v | none => scOfNat 0
     IO.println s!"SC_INV {fmtSc a} {fmtSc inv}"
+
+  -- 5. b48 serialization, strict DER signatures, ecmult_gen/ecmult (incl. λ·G = φ(G)), and ECDSA sign/verify
+  for a in [⟨0,0,0,0,0,0,0,0⟩, feOfNat 1, feOfNat (P - 1), feOfNat Gx, feOfNat Gy, feOfNat BETA] do
+    IO.println s!"FE_B48 {fmtFe a} {fmtBytes (Encoding.toB48 a.val)}"
+
+  for a in [scOfNat 0, scOfNat 1, scOfNat N_H, scOfNat (N - 1), scOfNat LAMBDA] do
+    IO.println s!"SC_B48 {fmtSc a} {fmtBytes (Encoding.toB48 a.val)}"
+
+  let derPairs : List (Nat × Nat) := [
+    (1, 1), (0x7f, 0x80), (N_H, N_H), (N - 1, 1), (LAMBDA, N_H)
+  ]
+  for (rVal, sVal) in derPairs do
+    let der := TablesDerHash.encodeDerSig rVal sVal
+    IO.println s!"DER_SIG {fmtSc (scOfNat rVal)} {fmtSc (scOfNat sVal)} {der.length} {fmtBytes der}"
+
+  let ecmultKs : List Nat := [1, 2, 3, 7, 15, LAMBDA, N_H, N - 1]
+  for kVal in ecmultKs do
+    match mulG kVal with
+    | some (px, py) =>
+        IO.println s!"ECMULT_GEN {fmtSc (scOfNat kVal)} {fmtBytes (Encoding.toB48 px)} {fmtBytes (Encoding.toB48 py)}"
+    | none => pure ()
+
+  -- ECDSA sign/verify vectors (both low-S and high-S raw signatures)
+  let ecdsaCases : List (Nat × Nat × Nat) := [
+    (1, 2, 3),
+    (LAMBDA, N_H, 0x123456789abcdef),
+    (N - 1, 7, N - 2),
+    (0xdeadbeefcafebabe, 0xfeedface12345678, 0xabcdef0123456789)
+  ]
+  for (dVal, kVal, mVal) in ecdsaCases do
+    match mulG kVal, ECPP.modInv kVal N with
+    | some (rx, _), some kInv =>
+        let rVal := rx % N
+        let sRaw := (kInv * ((mVal + rVal * dVal) % N)) % N
+        let sLow := if sRaw > N_H then N - sRaw else sRaw
+        IO.println s!"ECDSA_SV {fmtSc (scOfNat dVal)} {fmtSc (scOfNat kVal)} {fmtSc (scOfNat mVal)} {fmtSc (scOfNat rVal)} {fmtSc (scOfNat sLow)}"
+    | _, _ => pure ()
 
   IO.println "END"
   return 0

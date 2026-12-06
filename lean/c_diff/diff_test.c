@@ -85,13 +85,29 @@ static void check_sc_eq(const char *tag, long idx, const secp384k1_scalar *got, 
     }
 }
 
+static int read_hex_bytes(unsigned char *out, size_t n) {
+    char buf[256];
+    size_t i;
+    if (n * 2 >= sizeof(buf)) return 0;
+    if (scanf("%255s", buf) != 1 || strlen(buf) != n * 2) return 0;
+    for (i = 0; i < n; i++) {
+        unsigned int byte = 0;
+        if (sscanf(buf + 2 * i, "%02x", &byte) != 1) return 0;
+        out[i] = (unsigned char)byte;
+    }
+    return 1;
+}
+
 int main(void) {
     char cmd[64];
     long n_ecpp = 0, n_fe_nw = 0, n_fe_n = 0, n_fe_nz = 0, n_fe_add = 0, n_fe_neg = 0;
     long n_fe_half = 0, n_fe_mul = 0, n_fe_sqr = 0, n_fe_st = 0, n_fe_inv = 0;
     long n_sc_flags = 0, n_sc_add = 0, n_sc_neg = 0, n_sc_half = 0, n_sc_mul = 0, n_sc_split = 0, n_sc_inv = 0;
     long n_grp_dbl = 0, n_grp_add = 0, n_grp_add_ge = 0, n_grp_add_ge_ct = 0, n_fe_sqrt = 0;
+    long n_b48 = 0, n_der = 0, n_ecmult = 0, n_ecdsa = 0;
+    secp384k1_context *ctx = secp384k1_context_create(SECP384K1_CONTEXT_NONE);
     int saw_end = 0;
+    if (!ctx) return 1;
 
     while (scanf("%63s", cmd) == 1) {
         if (strcmp(cmd, "ECPP_OK") == 0) {
@@ -327,6 +343,76 @@ int main(void) {
             check_sc_eq("SC_INV", n_sc_inv, &r1, &exp);
             secp384k1_scalar_inverse_var(&r2, &a);
             check_sc_eq("SC_INV_VAR", n_sc_inv++, &r2, &exp);
+        } else if (strcmp(cmd, "FE_B48") == 0) {
+            secp384k1_fe a, rt;
+            unsigned char exp[48], got[48];
+            if (!read_fe(&a, 1, 1) || !read_hex_bytes(exp, 48)) return 1;
+            secp384k1_fe_get_b48(got, &a);
+            if (memcmp(got, exp, 48) != 0) { fprintf(stderr, "MISMATCH FE_B48 #%ld\n", n_b48); return 1; }
+            if (!secp384k1_fe_set_b48_limit(&rt, got)) return 1;
+            check_fe_eq("FE_B48_RT", n_b48++, rt.n, a.n);
+        } else if (strcmp(cmd, "SC_B48") == 0) {
+            secp384k1_scalar a, rt;
+            unsigned char exp[48], got[48];
+            int ov = 0;
+            if (!read_scalar(&a) || !read_hex_bytes(exp, 48)) return 1;
+            secp384k1_scalar_get_b48(got, &a);
+            if (memcmp(got, exp, 48) != 0) { fprintf(stderr, "MISMATCH SC_B48 #%ld\n", n_b48); return 1; }
+            secp384k1_scalar_set_b48(&rt, got, &ov);
+            if (ov != 0) { fprintf(stderr, "MISMATCH SC_B48 ov #%ld\n", n_b48); return 1; }
+            check_sc_eq("SC_B48_RT", n_b48++, &rt, &a);
+        } else if (strcmp(cmd, "DER_SIG") == 0) {
+            secp384k1_scalar r, s, pr, ps;
+            unsigned char exp[128], got[128];
+            size_t exp_len = 0, got_len = sizeof(got);
+            if (!read_scalar(&r) || !read_scalar(&s) || scanf("%zu", &exp_len) != 1 ||
+                !read_hex_bytes(exp, exp_len)) return 1;
+            if (!secp384k1_ecdsa_sig_serialize(got, &got_len, &r, &s)) return 1;
+            if (got_len != exp_len || memcmp(got, exp, exp_len) != 0) {
+                fprintf(stderr, "MISMATCH DER_SIG #%ld (got_len=%zu exp_len=%zu)\n", n_der, got_len, exp_len);
+                return 1;
+            }
+            if (!secp384k1_ecdsa_sig_parse(&pr, &ps, got, got_len)) return 1;
+            check_sc_eq("DER_SIG_R", n_der, &pr, &r);
+            check_sc_eq("DER_SIG_S", n_der++, &ps, &s);
+        } else if (strcmp(cmd, "ECMULT_GEN") == 0) {
+            secp384k1_scalar k, zero_s;
+            secp384k1_gej rj2, zero_j;
+            secp384k1_ge ga1, ga2;
+            unsigned char ex[48], ey[48], gx[48], gy[48];
+            if (!read_scalar(&k) || !read_hex_bytes(ex, 48) || !read_hex_bytes(ey, 48)) return 1;
+            secp384k1_ecmult_gen_ge(&ctx->ecmult_gen_ctx, &ga1, &k);
+            secp384k1_fe_normalize(&ga1.x); secp384k1_fe_normalize(&ga1.y);
+            secp384k1_fe_get_b48(gx, &ga1.x); secp384k1_fe_get_b48(gy, &ga1.y);
+            if (memcmp(gx, ex, 48) != 0 || memcmp(gy, ey, 48) != 0) {
+                fprintf(stderr, "MISMATCH ECMULT_GEN #%ld\n", n_ecmult); return 1;
+            }
+            secp384k1_scalar_set_int(&zero_s, 0);
+            secp384k1_gej_set_infinity(&zero_j);
+            secp384k1_ecmult(&rj2, &zero_j, &zero_s, &k);
+            secp384k1_ge_set_gej(&ga2, &rj2);
+            secp384k1_fe_normalize(&ga2.x); secp384k1_fe_normalize(&ga2.y);
+            secp384k1_fe_get_b48(gx, &ga2.x); secp384k1_fe_get_b48(gy, &ga2.y);
+            if (memcmp(gx, ex, 48) != 0 || memcmp(gy, ey, 48) != 0) {
+                fprintf(stderr, "MISMATCH ECMULT #%ld\n", n_ecmult); return 1;
+            }
+            n_ecmult++;
+        } else if (strcmp(cmd, "ECDSA_SV") == 0) {
+            secp384k1_scalar d, k, m, exp_r, exp_s, got_r, got_s;
+            secp384k1_ge qa;
+            int recid = 0;
+            if (!read_scalar(&d) || !read_scalar(&k) || !read_scalar(&m) ||
+                !read_scalar(&exp_r) || !read_scalar(&exp_s)) return 1;
+            if (!secp384k1_ecdsa_sig_sign(&ctx->ecmult_gen_ctx, &got_r, &got_s, &d, &m, &k, &recid)) {
+                fprintf(stderr, "FAIL ECDSA_SIGN #%ld\n", n_ecdsa); return 1;
+            }
+            check_sc_eq("ECDSA_R", n_ecdsa, &got_r, &exp_r);
+            check_sc_eq("ECDSA_S", n_ecdsa, &got_s, &exp_s);
+            secp384k1_ecmult_gen_ge(&ctx->ecmult_gen_ctx, &qa, &d);
+            if (!secp384k1_ecdsa_sig_verify(&got_r, &got_s, &qa, &m)) {
+                fprintf(stderr, "FAIL ECDSA_VERIFY #%ld\n", n_ecdsa); return 1;
+            }
+            n_ecdsa++;
         } else if (strcmp(cmd, "END") == 0) {
             saw_end = 1;
             break;
@@ -341,6 +427,7 @@ int main(void) {
         return 1;
     }
 
+    secp384k1_context_destroy(ctx);
     printf("ALL C-TO-LEAN DIFFERENTIAL TESTS PASSED (VERIFY + UBSan):\n");
     printf("  ECPP steps:     %ld (P, N, Q_TWIST)\n", n_ecpp);
     printf("  field_8x52:     norm_weak=%ld norm=%ld norm_zero=%ld add=%ld neg=%ld half=%ld mul=%ld sqr=%ld sqrt=%ld inv=%ld storage=%ld\n",
@@ -349,5 +436,7 @@ int main(void) {
            n_sc_flags, n_sc_add, n_sc_neg, n_sc_half, n_sc_mul, n_sc_inv, n_sc_split);
     printf("  group Jacobian: double=%ld add_var=%ld add_ge_var=%ld add_ge_ct=%ld\n",
            n_grp_dbl, n_grp_add, n_grp_add_ge, n_grp_add_ge_ct);
+    printf("  enc/protocols:  b48=%ld der_sig=%ld ecmult_gen+ecmult=%ld ecdsa_sign+verify=%ld\n",
+           n_b48, n_der, n_ecmult, n_ecdsa);
     return 0;
 }
