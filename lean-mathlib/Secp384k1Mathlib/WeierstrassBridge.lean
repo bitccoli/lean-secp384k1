@@ -246,4 +246,148 @@ theorem goldwasser_kilian_prime {n q : ℕ} (hn : 2 ≤ n)
   exact goldwasser_kilian_no_small_factor hmin_prime.two_le hmin_sq hgk1 hgk2
     (hhasse_all (Nat.minFac n) hmin_prime hmin_dvd)
 
+/-! ### 5. Soundness of `ECPP.verifyBasePrime` & Full ECPP Chain Induction -/
+
+/-- Soundness of odd trial division `ECPP.trialDivAux`:
+    if `n ≥ 2` is odd and has no divisor in `[2, d)` and `trialDivAux fuel n d = true`,
+    then `Nat.Prime n`. -/
+theorem trialDivAux_sound :
+    ∀ (fuel n d : ℕ), 2 ≤ n → n % 2 = 1 → 3 ≤ d → d % 2 = 1 →
+      (∀ k : ℕ, 2 ≤ k → k < d → ¬ k ∣ n) →
+      ECPP.trialDivAux fuel n d = true → Nat.Prime n := by
+  intro fuel
+  induction fuel with
+  | zero =>
+      intro n d _ _ _ _ _ h
+      simp [ECPP.trialDivAux] at h
+  | succ fuel ih =>
+      intro n d hn2 hn_odd hd3 hd_odd hnodvd h
+      unfold ECPP.trialDivAux at h
+      split at h
+      · -- d * d > n: no factor ≤ √n, so n is prime!
+        rename_i hgt
+        rw [Nat.prime_def_lt']
+        refine ⟨hn2, fun m hm2 hmlt hdvd => ?_⟩
+        by_cases hmd : m < d
+        · exact hnodvd m hm2 hmd hdvd
+        · have hq_dvd : n / m ∣ n := Nat.div_dvd_of_dvd hdvd
+          have hqm : m * (n / m) = n := Nat.mul_div_cancel' hdvd
+          have hq2 : 2 ≤ n / m := by
+            by_contra hlt2
+            have : n / m ≤ 1 := by omega
+            have : m * (n / m) ≤ m := by nlinarith
+            omega
+          have hqlt : n / m < d := by nlinarith
+          exact hnodvd (n / m) hq2 hqlt hq_dvd
+      · split at h
+        · contradiction
+        · rename_i hnotgt hnotmod
+          have hndvd_d : ¬ d ∣ n := by
+            intro hdvd
+            have h0 : n % d = 0 := Nat.mod_eq_zero_of_dvd hdvd
+            simp [h0] at hnotmod
+          have hnodvd' : ∀ k : ℕ, 2 ≤ k → k < d + 2 → ¬ k ∣ n := by
+            intro k hk2 hklt hdvd
+            by_cases hkd : k < d
+            · exact hnodvd k hk2 hkd hdvd
+            · by_cases hkeq : k = d
+              · exact hndvd_d (hkeq ▸ hdvd)
+              · have hk_eq : k = d + 1 := by omega
+                have h2dvd : 2 ∣ k := by omega
+                have h2n : 2 ∣ n := dvd_trans h2dvd hdvd
+                omega
+          exact ih n (d + 2) hn2 hn_odd (by omega) (by omega) hnodvd' h
+
+/-- Soundness of `ECPP.verifyBasePrime`: any `n` passing `verifyBasePrime` is `Nat.Prime n`. -/
+theorem verifyBasePrime_sound {n : ℕ} (h : ECPP.verifyBasePrime n = true) : Nat.Prime n := by
+  unfold ECPP.verifyBasePrime at h
+  split at h
+  · contradiction
+  · rename_i hge
+    have hn2 : 2 ≤ n := by
+      simp only [Bool.or_eq_true, decide_eq_true_eq] at hge
+      omega
+    split at h
+    · rename_i heq
+      have : n = 2 := by simpa using heq
+      subst this; exact Nat.prime_two
+    · rename_i hne2
+      split at h
+      · contradiction
+      · rename_i hodd
+        have hn_odd : n % 2 = 1 := by
+          simp only [beq_iff_eq] at hodd
+          omega
+        refine trialDivAux_sound 4096 n 3 hn2 hn_odd (by omega) (by omega) ?_ h
+        intro k hk2 hk3 hdvd
+        have : k = 2 := by omega
+        subst this
+        omega
+
+/-- Unconditional Mathlib proof that the ECPP base prime `0x54c8a7 = 5556391` is prime! -/
+theorem basePrime_prime : Nat.Prime 0x54c8a7 :=
+  verifyBasePrime_sound ECPP.base_prime_verified
+
+/-- Extract the Goldwasser–Kilian integer bounds from `ECPP.verifyStepBounds s = true`. -/
+theorem verifyStepBounds_gk {s : ECPP.EcppStep} (h : ECPP.verifyStepBounds s = true) :
+    2 ≤ s.N ∧ s.N < (s.q - 1) ^ 2 ∧
+    4 * (s.q + 1) ^ 2 * s.N < ((s.q - 1) ^ 2 + s.N) ^ 2 := by
+  unfold ECPP.verifyStepBounds at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h
+  rcases h with ⟨⟨⟨⟨⟨⟨⟨⟨hN3, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hgk1⟩, hgk2⟩
+  refine ⟨by omega, ?_, ?_⟩
+  · simpa [sq] using hgk1
+  · have h1 : (s.q - 1) * (s.q - 1) = (s.q - 1) ^ 2 := by ring
+    have h2 : (s.q + 1) * (s.q + 1) = (s.q + 1) ^ 2 := by ring
+    have h3 : ((s.q - 1) ^ 2 + s.N) * ((s.q - 1) ^ 2 + s.N) = ((s.q - 1) ^ 2 + s.N) ^ 2 := by ring
+    nlinarith
+
+/-- **Full Goldwasser–Kilian ECPP Chain Induction Theorem**:
+    If `ECPP.verifyChainBounds target chain = true` and every step `s ∈ chain` satisfies
+    the elliptic-curve Hasse bound for all prime divisors `p' ∣ s.N` once `Nat.Prime s.q`,
+    then `Nat.Prime target`! -/
+theorem verifyChainBounds_prime :
+    ∀ (chain : List ECPP.EcppStep) (target : ℕ),
+      ECPP.verifyChainBounds target chain = true →
+      (∀ s ∈ chain, Nat.Prime s.q → ∀ p' : ℕ, Nat.Prime p' → p' ∣ s.N →
+        (s.q : ℤ) - (p' : ℤ) - 1 ≤ 0 ∨ ((s.q : ℤ) - (p' : ℤ) - 1) ^ 2 ≤ 4 * (p' : ℤ)) →
+      Nat.Prime target := by
+  intro chain
+  induction chain with
+  | nil =>
+      intro target h _
+      exact verifyBasePrime_sound h
+  | cons s rest ih =>
+      intro target h hhasse
+      simp only [ECPP.verifyChainBounds, Bool.and_eq_true, beq_iff_eq] at h
+      rcases h with ⟨⟨hEq, hStep⟩, hRest⟩
+      subst hEq
+      have hq_prime : Nat.Prime s.q :=
+        ih s.q hRest (fun s' hs' => hhasse s' (List.mem_cons_of_mem s hs'))
+      have ⟨hN2, hgk1, hgk2⟩ := verifyStepBounds_gk hStep
+      exact goldwasser_kilian_prime hN2 hgk1 hgk2
+        (hhasse s (List.mem_cons_self) hq_prime)
+
+/-- Concrete ECPP primality theorem for `secp384k1`'s field prime `P`
+    (discharging all 20 chain steps and the base prime `0x54c8a7`, reduced purely to the Hasse bound). -/
+theorem P_prime_of_hasse
+    (hhasse : ∀ s ∈ ECPP.pChain, Nat.Prime s.q → ∀ p' : ℕ, Nat.Prime p' → p' ∣ s.N →
+      (s.q : ℤ) - (p' : ℤ) - 1 ≤ 0 ∨ ((s.q : ℤ) - (p' : ℤ) - 1) ^ 2 ≤ 4 * (p' : ℤ)) :
+    Nat.Prime P :=
+  verifyChainBounds_prime ECPP.pChain P ECPP.p_chain_bounds_verified hhasse
+
+/-- Concrete ECPP primality theorem for `secp384k1`'s group order `N`. -/
+theorem N_prime_of_hasse
+    (hhasse : ∀ s ∈ ECPP.nChain, Nat.Prime s.q → ∀ p' : ℕ, Nat.Prime p' → p' ∣ s.N →
+      (s.q : ℤ) - (p' : ℤ) - 1 ≤ 0 ∨ ((s.q : ℤ) - (p' : ℤ) - 1) ^ 2 ≤ 4 * (p' : ℤ)) :
+    Nat.Prime N :=
+  verifyChainBounds_prime ECPP.nChain N ECPP.n_chain_bounds_verified hhasse
+
+/-- Concrete ECPP primality theorem for `secp384k1`'s quadratic twist prime `Q_TWIST`. -/
+theorem Q_TWIST_prime_of_hasse
+    (hhasse : ∀ s ∈ ECPP.qTwistChain, Nat.Prime s.q → ∀ p' : ℕ, Nat.Prime p' → p' ∣ s.N →
+      (s.q : ℤ) - (p' : ℤ) - 1 ≤ 0 ∨ ((s.q : ℤ) - (p' : ℤ) - 1) ^ 2 ≤ 4 * (p' : ℤ)) :
+    Nat.Prime Q_TWIST :=
+  verifyChainBounds_prime ECPP.qTwistChain Q_TWIST ECPP.q_twist_chain_bounds_verified hhasse
+
 end Secp384k1Mathlib
