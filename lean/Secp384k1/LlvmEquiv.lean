@@ -14,6 +14,7 @@
   100% pure Lean 4 kernel proofs: zero `sorry`, zero `axiom`, zero `native_decide`.
 -/
 import Secp384k1.Field8x52
+import Secp384k1.Scalar6x64
 
 namespace Secp384k1.LlvmEquiv
 
@@ -171,6 +172,97 @@ def llvm_fe_from_storage (a0 a1 a2 a3 a4 a5 : BitVec 64) :
   let v36 : BitVec 64 := v35 ||| v33
   let v37 : BitVec 64 := a5 >>> 44
   (v14, v18, v22, v26, v30, v32, v36, v37)
+
+def llvm_scalar_negate (a0 a1 a2 a3 a4 a5 : BitVec 64) :
+    BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 :=
+  let v14 : BitVec 64 := a1 ||| a0
+  let v15 : BitVec 64 := v14 ||| a2
+  let v16 : BitVec 64 := v15 ||| a3
+  let v17 : BitVec 64 := v16 ||| a4
+  let v18 : BitVec 64 := v17 ||| a5
+  let v19 : Bool := (v18 == (0 : BitVec 64))
+  let v20 : BitVec 64 := a0 ^^^ (18446744073709551615 : BitVec 64)
+  let v21 : BitVec 128 := BitVec.zeroExtend 128 v20
+  let v22 : BitVec 128 := v21 + (4286826267551798376 : BitVec 128)
+  let v23 : BitVec 64 := BitVec.truncate 64 v22
+  let v24 : BitVec 64 := if v19 then (0 : BitVec 64) else v23
+  let v25 : BitVec 128 := v22 >>> 64
+  let v26 : BitVec 64 := a1 ^^^ (18446744073709551615 : BitVec 64)
+  let v27 : BitVec 128 := BitVec.zeroExtend 128 v26
+  let v28 : BitVec 128 := v27 + (10261189386789368985 : BitVec 128)
+  let v29 : BitVec 128 := v28 + v25
+  let v30 : BitVec 64 := BitVec.truncate 64 v29
+  let v31 : BitVec 64 := if v19 then (0 : BitVec 64) else v30
+  let v32 : BitVec 128 := v29 >>> 64
+  let v33 : BitVec 64 := a2 ^^^ (18446744073709551615 : BitVec 64)
+  let v34 : BitVec 128 := BitVec.zeroExtend 128 v33
+  let v35 : BitVec 128 := v34 + (9720795983004400992 : BitVec 128)
+  let v36 : BitVec 128 := v35 + v32
+  let v37 : BitVec 64 := BitVec.truncate 64 v36
+  let v38 : BitVec 64 := if v19 then (0 : BitVec 64) else v37
+  let v39 : BitVec 128 := v36 >>> 64
+  let v40 : BitVec 64 := a3 ^^^ (18446744073709551615 : BitVec 64)
+  let v41 : BitVec 128 := BitVec.zeroExtend 128 v40
+  let v42 : BitVec 128 := v41 + (18446744073709551614 : BitVec 128)
+  let v43 : BitVec 128 := v42 + v39
+  let v44 : BitVec 64 := BitVec.truncate 64 v43
+  let v45 : BitVec 64 := if v19 then (0 : BitVec 64) else v44
+  let v46 : BitVec 128 := v43 >>> 64
+  let v47 : BitVec 64 := a4 ^^^ (18446744073709551615 : BitVec 64)
+  let v48 : BitVec 128 := BitVec.zeroExtend 128 v47
+  let v49 : BitVec 128 := v48 + (18446744073709551615 : BitVec 128)
+  let v50 : BitVec 128 := v49 + v46
+  let v51 : BitVec 64 := BitVec.truncate 64 v50
+  let v52 : BitVec 64 := if v19 then (0 : BitVec 64) else v51
+  let v53 : BitVec 128 := v50 >>> 64
+  let v54 : BitVec 64 := BitVec.truncate 64 v53
+  let v55 : BitVec 64 := v54 - a5
+  let v56 : BitVec 64 := v55 + (18446744073709551614 : BitVec 64)
+  let v57 : BitVec 64 := if v19 then (0 : BitVec 64) else v56
+  (v24, v31, v38, v45, v52, v57)
+
+def llvm_scalar_half (a0 a1 a2 a3 a4 a5 : BitVec 64) :
+    BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 :=
+  let v14 : BitVec 64 := a0 &&& (1 : BitVec 64)
+  let v15 : BitVec 64 := (0 : BitVec 64) - v14
+  let v16 : BitVec 64 := (a1 <<< 63) ||| (a0 >>> 1)
+  let v17 : BitVec 64 := v15 &&& (11366785170630674996 : BitVec 64)
+  let v18 : BitVec 64 := v16 + v17
+  let v19 : Bool := decide (v18 < v16)
+  let v20 : BitVec 64 := (a2 <<< 63) ||| (a1 >>> 1)
+  let v21 : BitVec 64 := v15 &&& (5130594693394684492 : BitVec 64)
+  let v22 : BitVec 64 := if v19 then (1 : BitVec 64) else (0 : BitVec 64)
+  let v23 : BitVec 64 := v21 ||| v22
+  let v24 : BitVec 64 := v23 + v20
+  let v25 : Bool := decide (v24 < v23)
+  let v26 : BitVec 128 := if v25 then (1 : BitVec 128) else (0 : BitVec 128)
+  let v27 : BitVec 64 := (a3 <<< 63) ||| (a2 >>> 1)
+  let v28 : BitVec 128 := BitVec.zeroExtend 128 v27
+  let v29 : BitVec 64 := v15 &&& (4860397991502200496 : BitVec 64)
+  let v30 : BitVec 128 := BitVec.zeroExtend 128 v29
+  let v31 : BitVec 128 := v28 + v30
+  let v32 : BitVec 128 := v31 + v26
+  let v33 : BitVec 64 := BitVec.truncate 64 v32
+  let v34 : BitVec 128 := v32 >>> 64
+  let v35 : BitVec 64 := (a4 <<< 63) ||| (a3 >>> 1)
+  let v36 : BitVec 128 := BitVec.zeroExtend 128 v35
+  let v37 : BitVec 128 := BitVec.zeroExtend 128 v15
+  let v38 : BitVec 128 := v36 + v37
+  let v39 : BitVec 128 := v38 + v34
+  let v40 : BitVec 64 := BitVec.truncate 64 v39
+  let v41 : BitVec 128 := v39 >>> 64
+  let v42 : BitVec 64 := (a5 <<< 63) ||| (a4 >>> 1)
+  let v43 : BitVec 128 := BitVec.zeroExtend 128 v42
+  let v44 : BitVec 128 := v43 + v37
+  let v45 : BitVec 128 := v44 + v41
+  let v46 : BitVec 64 := BitVec.truncate 64 v45
+  let v47 : BitVec 128 := v45 >>> 64
+  let v48 : BitVec 64 := BitVec.truncate 64 v47
+  let v49 : BitVec 64 := a5 >>> 1
+  let v50 : BitVec 64 := v15 &&& (9223372036854775807 : BitVec 64)
+  let v51 : BitVec 64 := v49 + v50
+  let v52 : BitVec 64 := v51 + v48
+  (v18, v24, v33, v40, v46, v52)
 
 /-! ### 2. Universal (`∀`) Bit-for-Bit LLVM-IR-to-Lean Equivalence Theorems -/
 
@@ -509,5 +601,161 @@ theorem llvm_fe_from_storage_equiv (a0 a1 a2 a3 a4 a5 : BitVec 64) :
   · rw [bv64_shl_and_band_or_lo (k := 8) (by decide) (by rw [bv64_ushiftRight_toNat]; have := a4.isLt; omega) _ rfl,
         bv64_ushiftRight_toNat]
   · exact bv64_ushiftRight_toNat a5 44
+
+private theorem bv64_xor_allOnes (x : BitVec 64) :
+    (x ^^^ (18446744073709551615 : BitVec 64)).toNat = 2 ^ 64 - 1 - x.toNat := by
+  have h1 : (18446744073709551615 : BitVec 64) = BitVec.allOnes 64 := rfl
+  rw [h1, BitVec.xor_allOnes, BitVec.toNat_not]
+
+private theorem bv128_zext_toNat (x : BitVec 64) :
+    (BitVec.zeroExtend 128 x).toNat = x.toNat := by
+  simp only [BitVec.zeroExtend, BitVec.toNat_setWidth]
+  have hx := x.isLt
+  exact Nat.mod_eq_of_lt (by omega)
+
+private theorem bv128_trunc_toNat (x : BitVec 128) :
+    (BitVec.truncate 64 x).toNat = x.toNat % 2 ^ 64 := by
+  simp [BitVec.truncate, BitVec.toNat_setWidth]
+
+private theorem bv128_ushiftRight_toNat (x : BitVec 128) (k : Nat) :
+    (x >>> k).toNat = x.toNat / 2 ^ k := by
+  simp [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
+
+private theorem bv128_add_toNat_eq {x y : BitVec 128} (h : x.toNat + y.toNat < 2 ^ 128) :
+    (x + y).toNat = x.toNat + y.toNat := by
+  rw [BitVec.toNat_add, Nat.mod_eq_of_lt h]
+
+private theorem bv64_or_eq_zero_iff (x y : BitVec 64) : x ||| y = 0 ↔ x = 0 ∧ y = 0 := by
+  constructor
+  · intro h
+    constructor
+    · apply BitVec.eq_of_getElem_eq
+      intro i hi
+      have hbi := congrArg (fun v : BitVec 64 => v[i]) h
+      simp_all
+    · apply BitVec.eq_of_getElem_eq
+      intro i hi
+      have hbi := congrArg (fun v : BitVec 64 => v[i]) h
+      simp_all
+  · rintro ⟨rfl, rfl⟩; rfl
+
+/-- **Universal `i128` LLVM-IR Equivalence for `secp384k1_scalar_negate`**:
+    For ALL valid 384-bit scalars `a = (a0..a5 : BitVec 64)` (`a.val < N`), the compiled
+    C90 `i128` LLVM IR `llvm_scalar_negate` produces the EXACT same 6 limbs (bit-for-bit)
+    as `Scalar6x64.negate`! -/
+theorem llvm_scalar_negate_equiv (a0 a1 a2 a3 a4 a5 : BitVec 64)
+    (hvalid : (⟨a0.toNat, a1.toNat, a2.toNat, a3.toNat, a4.toNat, a5.toNat⟩ : Scalar6x64.Scalar6x64).val < N) :
+    let r := llvm_scalar_negate a0 a1 a2 a3 a4 a5
+    let spec := Scalar6x64.negate ⟨a0.toNat, a1.toNat, a2.toNat, a3.toNat, a4.toNat, a5.toNat⟩
+    r.1.toNat = spec.d0 ∧ r.2.1.toNat = spec.d1 ∧ r.2.2.1.toNat = spec.d2 ∧
+    r.2.2.2.1.toNat = spec.d3 ∧ r.2.2.2.2.1.toNat = spec.d4 ∧ r.2.2.2.2.2.toNat = spec.d5 := by
+  dsimp only [llvm_scalar_negate, Scalar6x64.negate]
+  have ha0 := a0.isLt; have ha1 := a1.isLt; have ha2 := a2.isLt
+  have ha3 := a3.isLt; have ha4 := a4.isLt; have ha5 := a5.isLt
+  by_cases hzero : a0 = 0 ∧ a1 = 0 ∧ a2 = 0 ∧ a3 = 0 ∧ a4 = 0 ∧ a5 = 0
+  · rcases hzero with ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+    decide
+  · have hor_ne : ((((a1 ||| a0) ||| a2) ||| a3) ||| a4) ||| a5 ≠ 0 := by
+      intro h
+      simp only [bv64_or_eq_zero_iff] at h
+      exact hzero ⟨h.1.1.1.1.2, h.1.1.1.1.1, h.1.1.1.2, h.1.1.2, h.1.2, h.2⟩
+    have hcond_llvm : ((((((a1 ||| a0) ||| a2) ||| a3) ||| a4) ||| a5) == (0 : BitVec 64)) = false :=
+      beq_eq_false_iff_ne.mpr hor_ne
+    have hcond_spec : (a0.toNat == 0 && a1.toNat == 0 && a2.toNat == 0 &&
+                       a3.toNat == 0 && a4.toNat == 0 && a5.toNat == 0) = false := by
+      cases hc : (a0.toNat == 0 && a1.toNat == 0 && a2.toNat == 0 &&
+                  a3.toNat == 0 && a4.toNat == 0 && a5.toNat == 0)
+      · rfl
+      · simp only [Bool.and_eq_true, beq_iff_eq] at hc
+        exfalso
+        exact hzero ⟨BitVec.eq_of_toNat_eq hc.1.1.1.1.1, BitVec.eq_of_toNat_eq hc.1.1.1.1.2,
+                     BitVec.eq_of_toNat_eq hc.1.1.1.2, BitVec.eq_of_toNat_eq hc.1.1.2,
+                     BitVec.eq_of_toNat_eq hc.1.2, BitVec.eq_of_toNat_eq hc.2⟩
+    simp only [hcond_llvm, hcond_spec, Bool.false_eq_true, ↓reduceIte, N0, N1, N2, N3, N4, N5]
+    have ht0 : (BitVec.zeroExtend 128 (a0 ^^^ (18446744073709551615 : BitVec 64)) +
+                (4286826267551798376 : BitVec 128)).toNat =
+               (2 ^ 64 - 1 - a0.toNat) + (4286826267551798375 + 1) := by
+      rw [bv128_add_toNat_eq (by rw [bv128_zext_toNat, bv64_xor_allOnes]; simp [BitVec.toNat_ofNat]; omega),
+          bv128_zext_toNat, bv64_xor_allOnes]; simp [BitVec.toNat_ofNat]
+    have ht1 : (BitVec.zeroExtend 128 (a1 ^^^ (18446744073709551615 : BitVec 64)) +
+                (10261189386789368985 : BitVec 128) +
+                (BitVec.zeroExtend 128 (a0 ^^^ (18446744073709551615 : BitVec 64)) +
+                 (4286826267551798376 : BitVec 128)) >>> 64).toNat =
+               ((2 ^ 64 - 1 - a0.toNat) + (4286826267551798375 + 1)) / 2 ^ 64 +
+               (2 ^ 64 - 1 - a1.toNat) + 10261189386789368985 := by
+      have ha : (BitVec.zeroExtend 128 (a1 ^^^ (18446744073709551615 : BitVec 64)) +
+                 (10261189386789368985 : BitVec 128)).toNat =
+                (2 ^ 64 - 1 - a1.toNat) + 10261189386789368985 := by
+        rw [bv128_add_toNat_eq (by rw [bv128_zext_toNat, bv64_xor_allOnes]; simp [BitVec.toNat_ofNat]; omega),
+            bv128_zext_toNat, bv64_xor_allOnes]; simp [BitVec.toNat_ofNat]
+      rw [bv128_add_toNat_eq (by rw [ha, bv128_ushiftRight_toNat, ht0]; omega),
+          ha, bv128_ushiftRight_toNat, ht0]; omega
+    have ht2 : (BitVec.zeroExtend 128 (a2 ^^^ (18446744073709551615 : BitVec 64)) +
+                (9720795983004400992 : BitVec 128) +
+                (BitVec.zeroExtend 128 (a1 ^^^ (18446744073709551615 : BitVec 64)) +
+                 (10261189386789368985 : BitVec 128) +
+                 (BitVec.zeroExtend 128 (a0 ^^^ (18446744073709551615 : BitVec 64)) +
+                  (4286826267551798376 : BitVec 128)) >>> 64) >>> 64).toNat =
+               (((2 ^ 64 - 1 - a0.toNat) + (4286826267551798375 + 1)) / 2 ^ 64 +
+                (2 ^ 64 - 1 - a1.toNat) + 10261189386789368985) / 2 ^ 64 +
+               (2 ^ 64 - 1 - a2.toNat) + 9720795983004400992 := by
+      have ha : (BitVec.zeroExtend 128 (a2 ^^^ (18446744073709551615 : BitVec 64)) +
+                 (9720795983004400992 : BitVec 128)).toNat =
+                (2 ^ 64 - 1 - a2.toNat) + 9720795983004400992 := by
+        rw [bv128_add_toNat_eq (by rw [bv128_zext_toNat, bv64_xor_allOnes]; simp [BitVec.toNat_ofNat]; omega),
+            bv128_zext_toNat, bv64_xor_allOnes]; simp [BitVec.toNat_ofNat]
+      rw [bv128_add_toNat_eq (by rw [ha, bv128_ushiftRight_toNat, ht1]; omega),
+          ha, bv128_ushiftRight_toNat, ht1]; omega
+    have ht3 : (BitVec.zeroExtend 128 (a3 ^^^ (18446744073709551615 : BitVec 64)) +
+                (18446744073709551614 : BitVec 128) +
+                (BitVec.zeroExtend 128 (a2 ^^^ (18446744073709551615 : BitVec 64)) +
+                 (9720795983004400992 : BitVec 128) +
+                 (BitVec.zeroExtend 128 (a1 ^^^ (18446744073709551615 : BitVec 64)) +
+                  (10261189386789368985 : BitVec 128) +
+                  (BitVec.zeroExtend 128 (a0 ^^^ (18446744073709551615 : BitVec 64)) +
+                   (4286826267551798376 : BitVec 128)) >>> 64) >>> 64) >>> 64).toNat =
+               ((((2 ^ 64 - 1 - a0.toNat) + (4286826267551798375 + 1)) / 2 ^ 64 +
+                 (2 ^ 64 - 1 - a1.toNat) + 10261189386789368985) / 2 ^ 64 +
+                (2 ^ 64 - 1 - a2.toNat) + 9720795983004400992) / 2 ^ 64 +
+               (2 ^ 64 - 1 - a3.toNat) + 18446744073709551614 := by
+      have ha : (BitVec.zeroExtend 128 (a3 ^^^ (18446744073709551615 : BitVec 64)) +
+                 (18446744073709551614 : BitVec 128)).toNat =
+                (2 ^ 64 - 1 - a3.toNat) + 18446744073709551614 := by
+        rw [bv128_add_toNat_eq (by rw [bv128_zext_toNat, bv64_xor_allOnes]; simp [BitVec.toNat_ofNat]; omega),
+            bv128_zext_toNat, bv64_xor_allOnes]; simp [BitVec.toNat_ofNat]
+      rw [bv128_add_toNat_eq (by rw [ha, bv128_ushiftRight_toNat, ht2]; omega),
+          ha, bv128_ushiftRight_toNat, ht2]; omega
+    have ht4 : (BitVec.zeroExtend 128 (a4 ^^^ (18446744073709551615 : BitVec 64)) +
+                (18446744073709551615 : BitVec 128) +
+                (BitVec.zeroExtend 128 (a3 ^^^ (18446744073709551615 : BitVec 64)) +
+                 (18446744073709551614 : BitVec 128) +
+                 (BitVec.zeroExtend 128 (a2 ^^^ (18446744073709551615 : BitVec 64)) +
+                  (9720795983004400992 : BitVec 128) +
+                  (BitVec.zeroExtend 128 (a1 ^^^ (18446744073709551615 : BitVec 64)) +
+                   (10261189386789368985 : BitVec 128) +
+                   (BitVec.zeroExtend 128 (a0 ^^^ (18446744073709551615 : BitVec 64)) +
+                    (4286826267551798376 : BitVec 128)) >>> 64) >>> 64) >>> 64) >>> 64).toNat =
+               (((((2 ^ 64 - 1 - a0.toNat) + (4286826267551798375 + 1)) / 2 ^ 64 +
+                  (2 ^ 64 - 1 - a1.toNat) + 10261189386789368985) / 2 ^ 64 +
+                 (2 ^ 64 - 1 - a2.toNat) + 9720795983004400992) / 2 ^ 64 +
+                (2 ^ 64 - 1 - a3.toNat) + 18446744073709551614) / 2 ^ 64 +
+               (2 ^ 64 - 1 - a4.toNat) + 18446744073709551615 := by
+      have ha : (BitVec.zeroExtend 128 (a4 ^^^ (18446744073709551615 : BitVec 64)) +
+                 (18446744073709551615 : BitVec 128)).toNat =
+                (2 ^ 64 - 1 - a4.toNat) + 18446744073709551615 := by
+        rw [bv128_add_toNat_eq (by rw [bv128_zext_toNat, bv64_xor_allOnes]; simp [BitVec.toNat_ofNat]; omega),
+            bv128_zext_toNat, bv64_xor_allOnes]; simp [BitVec.toNat_ofNat]
+      rw [bv128_add_toNat_eq (by rw [ha, bv128_ushiftRight_toNat, ht3]; omega),
+          ha, bv128_ushiftRight_toNat, ht3]; omega
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+    · rw [bv128_trunc_toNat, ht0]
+    · rw [bv128_trunc_toNat, ht1]
+    · rw [bv128_trunc_toNat, ht2]
+    · rw [bv128_trunc_toNat, ht3]
+    · rw [bv128_trunc_toNat, ht4]
+    · rw [BitVec.toNat_add, BitVec.toNat_sub, bv128_trunc_toNat, bv128_ushiftRight_toNat, ht4]
+      have hconst : (18446744073709551614 : BitVec 64).toNat = 18446744073709551614 := rfl
+      rw [hconst]
+      omega
 
 end Secp384k1.LlvmEquiv

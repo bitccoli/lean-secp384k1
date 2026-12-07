@@ -60,3 +60,19 @@ void kernel_fe_from_storage(uint64_t *r, const uint64_t *a) {
     secp384k1_fe_impl_from_storage(&x, &s);
     for (i = 0; i < 8; i++) r[i] = x.n[i];
 }
+
+void kernel_scalar_negate(uint64_t *r, const uint64_t *a) {
+    secp384k1_scalar x, out;
+    int i;
+    for (i = 0; i < 6; i++) x.d[i] = a[i];
+    secp384k1_scalar_negate(&out, &x);
+    for (i = 0; i < 6; i++) r[i] = out.d[i];
+}
+
+void kernel_scalar_half(uint64_t *r, const uint64_t *a) {
+    secp384k1_scalar x, out;
+    int i;
+    for (i = 0; i < 6; i++) x.d[i] = a[i];
+    secp384k1_scalar_half(&out, &x);
+    for (i = 0; i < 6; i++) r[i] = out.d[i];
+}
