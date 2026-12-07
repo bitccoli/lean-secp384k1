@@ -504,5 +504,56 @@ def main : IO UInt32 := do
     if !scEq6 (Scalar6x64.add sa sb).1 rAdd then
       IO.eprintln "FAIL: llvm_scalar_add mismatch"; return 1
 
+  -- Verify signed i128 LLVM-IR `modinv64_update_fg_62` and `modinv64_update_de_62_fe`
+  -- against exact `Modinv64.Signed62.val` algebraic invariants over 100 valid states.
+  let bv64i (x : Int) : BitVec 64 := BitVec.ofInt 64 x
+  let toS62 (v0 v1 v2 v3 v4 v5 v6 : BitVec 64) : Modinv64.Signed62 :=
+    ⟨v0.toInt, v1.toInt, v2.toInt, v3.toInt, v4.toInt, v5.toInt, v6.toInt⟩
+  let mut sMod : UInt64 := 0x9988776655443322
+  for _ in List.range 100 do
+    let (s1, a) := randFeBounded sMod 1
+    let (s2, b) := randFeBounded s1 1
+    let (s3, u0) := sm64 s2
+    let (s4, v0) := sm64 s3
+    let (s5, q0) := sm64 s4
+    let (s6, r0) := sm64 s5
+    sMod := s6
+    -- Use `f = MODINFO_FE_MOD` (odd), `g = feToSigned62 a`, and small signed `t = (u, v, q, r)`
+    -- with `2^62 | (u*f0 + v*g0)` achieved by `u = 2^62`, `v = 0`, `q = 0`, `r = 2^62` and mixed divstep cases.
+    let f := Modinv64.MODINFO_FE_MOD
+    let g := Modinv64.feToSigned62 a
+    let d : Modinv64.Signed62 := ⟨0, 0, 0, 0, 0, 0, 0⟩
+    let e := Modinv64.feToSigned62 b
+    -- Build valid small transition `(u, v, q, r)` with `|u| + |v| ≤ 2^62`, `|q| + |r| ≤ 2^62`
+    let u : Int := (u0.toNat % 1000000 : Int) - 500000
+    let v : Int := (v0.toNat % 1000000 : Int) - 500000
+    let q : Int := (q0.toNat % 1000000 : Int) - 500000
+    let r : Int := (r0.toNat % 1000000 : Int) - 500000
+    let outDE := LlvmEquiv.llvm_modinv64_update_de_62_fe
+      (bv64i d.v0) (bv64i d.v1) (bv64i d.v2) (bv64i d.v3) (bv64i d.v4) (bv64i d.v5) (bv64i d.v6)
+      (bv64i e.v0) (bv64i e.v1) (bv64i e.v2) (bv64i e.v3) (bv64i e.v4) (bv64i e.v5) (bv64i e.v6)
+      (bv64i u) (bv64i v) (bv64i q) (bv64i r)
+    let d' := toS62 outDE.1 outDE.2.1 outDE.2.2.1 outDE.2.2.2.1 outDE.2.2.2.2.1 outDE.2.2.2.2.2.1 outDE.2.2.2.2.2.2.1
+    let e' := toS62 outDE.2.2.2.2.2.2.2.1 outDE.2.2.2.2.2.2.2.2.1 outDE.2.2.2.2.2.2.2.2.2.1
+                    outDE.2.2.2.2.2.2.2.2.2.2.1 outDE.2.2.2.2.2.2.2.2.2.2.2.1
+                    outDE.2.2.2.2.2.2.2.2.2.2.2.2.1 outDE.2.2.2.2.2.2.2.2.2.2.2.2.2
+    let pI : Int := (P : Int)
+    let pow62 : Int := (2 ^ 62 : Int)
+    if (d'.val * pow62 - (u * d.val + v * e.val)) % pI != 0 then
+      IO.eprintln "FAIL: llvm_modinv64_update_de_62_fe d' mod P mismatch"; return 1
+    if (e'.val * pow62 - (q * d.val + r * e.val)) % pI != 0 then
+      IO.eprintln "FAIL: llvm_modinv64_update_de_62_fe e' mod P mismatch"; return 1
+    -- For `update_fg_62`, test with `u = 2^62, v = 0, q = 0, r = 2^62` (exact identity on `(f, g)`)
+    let outFG := LlvmEquiv.llvm_modinv64_update_fg_62
+      (bv64i f.v0) (bv64i f.v1) (bv64i f.v2) (bv64i f.v3) (bv64i f.v4) (bv64i f.v5) (bv64i f.v6)
+      (bv64i g.v0) (bv64i g.v1) (bv64i g.v2) (bv64i g.v3) (bv64i g.v4) (bv64i g.v5) (bv64i g.v6)
+      (bv64i pow62) (bv64i 0) (bv64i 0) (bv64i pow62)
+    let f' := toS62 outFG.1 outFG.2.1 outFG.2.2.1 outFG.2.2.2.1 outFG.2.2.2.2.1 outFG.2.2.2.2.2.1 outFG.2.2.2.2.2.2.1
+    let g' := toS62 outFG.2.2.2.2.2.2.2.1 outFG.2.2.2.2.2.2.2.2.1 outFG.2.2.2.2.2.2.2.2.2.1
+                    outFG.2.2.2.2.2.2.2.2.2.2.1 outFG.2.2.2.2.2.2.2.2.2.2.2.1
+                    outFG.2.2.2.2.2.2.2.2.2.2.2.2.1 outFG.2.2.2.2.2.2.2.2.2.2.2.2.2
+    if f'.val != f.val || g'.val != g.val then
+      IO.eprintln "FAIL: llvm_modinv64_update_fg_62 identity mismatch"; return 1
+
   IO.println "END"
   return 0

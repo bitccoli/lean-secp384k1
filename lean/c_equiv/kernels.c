@@ -108,3 +108,27 @@ void kernel_fe_sqr_inner(uint64_t *r, const uint64_t *a) {
     secp384k1_fe_sqr_inner(out, x);
     for (i = 0; i < 8; i++) r[i] = out[i];
 }
+
+void kernel_modinv64_update_fg_62(uint64_t *r, const uint64_t *f_in, const uint64_t *g_in, const uint64_t *t_in) {
+    secp384k1_modinv64_signed62 f, g;
+    secp384k1_modinv64_trans2x2 t;
+    int i;
+    for (i = 0; i < 7; i++) { f.v[i] = (int64_t)f_in[i]; g.v[i] = (int64_t)g_in[i]; }
+    t.u = (int64_t)t_in[0]; t.v = (int64_t)t_in[1];
+    t.q = (int64_t)t_in[2]; t.r = (int64_t)t_in[3];
+    secp384k1_modinv64_update_fg_62(&f, &g, &t);
+    for (i = 0; i < 7; i++) r[i] = (uint64_t)f.v[i];
+    for (i = 0; i < 7; i++) r[7 + i] = (uint64_t)g.v[i];
+}
+
+void kernel_modinv64_update_de_62_fe(uint64_t *r, const uint64_t *d_in, const uint64_t *e_in, const uint64_t *t_in) {
+    secp384k1_modinv64_signed62 d, e;
+    secp384k1_modinv64_trans2x2 t;
+    int i;
+    for (i = 0; i < 7; i++) { d.v[i] = (int64_t)d_in[i]; e.v[i] = (int64_t)e_in[i]; }
+    t.u = (int64_t)t_in[0]; t.v = (int64_t)t_in[1];
+    t.q = (int64_t)t_in[2]; t.r = (int64_t)t_in[3];
+    secp384k1_modinv64_update_de_62(&d, &e, &t, &secp384k1_const_modinfo_fe);
+    for (i = 0; i < 7; i++) r[i] = (uint64_t)d.v[i];
+    for (i = 0; i < 7; i++) r[7 + i] = (uint64_t)e.v[i];
+}

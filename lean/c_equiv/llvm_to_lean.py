@@ -34,6 +34,8 @@ KERNELS = [
     ("kernel_scalar_add",        "llvm_scalar_add",        [("a", 6), ("b", 6)], 6),
     ("kernel_fe_mul_inner",      "llvm_fe_mul_inner",      [("a", 8), ("b", 8)], 8),
     ("kernel_fe_sqr_inner",      "llvm_fe_sqr_inner",      [("a", 8)], 8),
+    ("kernel_modinv64_update_fg_62",    "llvm_modinv64_update_fg_62",    [("f", 7), ("g", 7), ("t", 4)], 14),
+    ("kernel_modinv64_update_de_62_fe", "llvm_modinv64_update_de_62_fe", [("d", 7), ("e", 7), ("t", 4)], 14),
 ]
 
 
@@ -171,6 +173,17 @@ def translate_kernel(ll: str, c_name: str, lean_name: str, inputs: list[tuple[st
             bname, boff = ptr_base[ptr]
             assert bname == "r" and boff % 8 == 0
             stores[boff // 8] = operand_to_lean(val_op, env)
+            continue
+
+        # sext i(32|64) to i(64|128)
+        m = re.match(r"(%[a-zA-Z0-9_.]+)\s*=\s*sext\s+i(32|64)\s+([^,\s]+)\s+to\s+i(64|128)", ln)
+        if m:
+            dst, sw_s, src_s, dw_s = m.groups()
+            src = operand_to_lean(src_s, env, int(sw_s))
+            dw = int(dw_s)
+            vid = var_id(dst)
+            lean_lets.append(f"  let {vid} : BitVec {dw} := BitVec.signExtend {dw} {src}")
+            env[dst] = vid
             continue
 
         # zext i(32|64) to i(64|128)
