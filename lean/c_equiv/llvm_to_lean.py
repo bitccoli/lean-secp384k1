@@ -1113,6 +1113,304 @@ theorem llvm_scalar_half_equiv (a0 a1 a2 a3 a4 a5 : BitVec 64) :
     rw [hspec]
     exact llvm_scalar_half_odd a0 a1 a2 a3 a4 a5 hone
 
+private theorem bv64_m52_getElem (i : Nat) (hi : i < 64) :
+    (4503599627370495 : BitVec 64)[i] = decide (i < 52) := by
+  rw [BitVec.getElem_eq_testBit_toNat]
+  have hm : (4503599627370495 : BitVec 64).toNat = 2 ^ 52 - 1 := rfl
+  rw [hm, Nat.testBit_two_pow_sub_one]
+
+private theorem bv64_and6_m52_iff (x1 x2 x3 x4 x5 x6 : BitVec 64) :
+    (((((x2 &&& x1) &&& x3) &&& x4) &&& (x5 &&& (4503599627370495 : BitVec 64))) &&& x6) =
+      (4503599627370495 : BitVec 64) ↔
+    (x1 &&& (4503599627370495 : BitVec 64)).toNat = 4503599627370495 ∧
+    (x2 &&& (4503599627370495 : BitVec 64)).toNat = 4503599627370495 ∧
+    (x3 &&& (4503599627370495 : BitVec 64)).toNat = 4503599627370495 ∧
+    (x4 &&& (4503599627370495 : BitVec 64)).toNat = 4503599627370495 ∧
+    (x5 &&& (4503599627370495 : BitVec 64)).toNat = 4503599627370495 ∧
+    (x6 &&& (4503599627370495 : BitVec 64)).toNat = 4503599627370495 := by
+  have heq : ∀ x : BitVec 64, (x &&& (4503599627370495 : BitVec 64)).toNat = 4503599627370495 ↔
+      ∀ i (hi : i < 64), i < 52 → x[i] = true := by
+    intro x
+    constructor
+    · intro h i hi h52
+      have hbv : x &&& (4503599627370495 : BitVec 64) = (4503599627370495 : BitVec 64) :=
+        BitVec.eq_of_toNat_eq h
+      have hbi := congrArg (fun v : BitVec 64 => v[i]) hbv
+      simp only [BitVec.getElem_and, bv64_m52_getElem i hi, h52, decide_true, Bool.and_true] at hbi
+      exact hbi
+    · intro h
+      have hbv : x &&& (4503599627370495 : BitVec 64) = (4503599627370495 : BitVec 64) := by
+        apply BitVec.eq_of_getElem_eq
+        intro i hi
+        simp only [BitVec.getElem_and, bv64_m52_getElem i hi]
+        by_cases h52 : i < 52
+        · simp [h52, h i hi h52]
+        · simp [h52]
+      exact congrArg BitVec.toNat hbv
+  simp only [heq]
+  constructor
+  · intro h
+    have hall : ∀ i (hi : i < 64), i < 52 →
+        x2[i] = true ∧ x1[i] = true ∧ x3[i] = true ∧ x4[i] = true ∧ x5[i] = true ∧ x6[i] = true := by
+      intro i hi h52
+      have hbi := congrArg (fun v : BitVec 64 => v[i]) h
+      simp only [BitVec.getElem_and, bv64_m52_getElem i hi, h52, decide_true, Bool.and_true,
+                 Bool.and_eq_true] at hbi
+      exact ⟨hbi.1.1.1.1.1, hbi.1.1.1.1.2, hbi.1.1.1.2, hbi.1.1.2, hbi.1.2, hbi.2⟩
+    exact ⟨fun i hi h52 => (hall i hi h52).2.1,
+           fun i hi h52 => (hall i hi h52).1,
+           fun i hi h52 => (hall i hi h52).2.2.1,
+           fun i hi h52 => (hall i hi h52).2.2.2.1,
+           fun i hi h52 => (hall i hi h52).2.2.2.2.1,
+           fun i hi h52 => (hall i hi h52).2.2.2.2.2⟩
+  · rintro ⟨h1, h2, h3, h4, h5, h6⟩
+    apply BitVec.eq_of_getElem_eq
+    intro i hi
+    simp only [BitVec.getElem_and, bv64_m52_getElem i hi]
+    by_cases h52 : i < 52
+    · simp [h52, h1 i hi h52, h2 i hi h52, h3 i hi h52, h4 i hi h52, h5 i hi h52, h6 i hi h52]
+    · simp [h52]
+
+private theorem fe_norm_s1_lt {a prev m : Nat} (hm : m ≤ 32)
+    (ha : a ≤ 4503599627370495 * (2 * m)) (hp : prev < 2 ^ 60) :
+    a + prev / 2 ^ 52 < 2 ^ 60 := by omega
+
+private theorem fe_norm_s1_lt64 {a prev m : Nat} (hm : m ≤ 32)
+    (ha : a ≤ 4503599627370495 * (2 * m)) (hp : prev < 2 ^ 60) :
+    prev / 2 ^ 52 + a < 2 ^ 64 := by omega
+
+private theorem fe_norm_s3_lt {a prev : Nat}
+    (ha : a ≤ 4503599627370495) (hp : prev < 2 ^ 53) :
+    a + prev / 2 ^ 52 < 2 ^ 53 := by omega
+
+private theorem fe_norm_s3_lt64 {a prev : Nat}
+    (ha : a ≤ 4503599627370495) (hp : prev < 2 ^ 53) :
+    prev / 2 ^ 52 + a < 2 ^ 64 := by omega
+
+private theorem llvm_fe_normalize_aux (a0 a1 a2 a3 a4 a5 a6 a7 : BitVec 64) {m : Nat} (hm : m ≤ 32)
+    (hb : (⟨a0.toNat, a1.toNat, a2.toNat, a3.toNat, a4.toNat, a5.toNat, a6.toNat, a7.toNat⟩ : Fe8x52).Bounded m) :
+    let spec := normalize ⟨a0.toNat, a1.toNat, a2.toNat, a3.toNat, a4.toNat, a5.toNat, a6.toNat, a7.toNat⟩
+    (fun p : BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 =>
+      p.1.toNat = spec.n0 ∧ p.2.1.toNat = spec.n1 ∧ p.2.2.1.toNat = spec.n2 ∧
+      p.2.2.2.1.toNat = spec.n3 ∧ p.2.2.2.2.1.toNat = spec.n4 ∧ p.2.2.2.2.2.1.toNat = spec.n5 ∧
+      p.2.2.2.2.2.2.1.toNat = spec.n6 ∧ p.2.2.2.2.2.2.2.toNat = spec.n7)
+      (llvm_fe_normalize a0 a1 a2 a3 a4 a5 a6 a7) := by
+  have hb' := hb
+  rcases hb with ⟨h0, h1, h2, h3, h4, h5, h6, h7⟩
+  have hwb := normalizeWeak_bounds hm hb'
+  dsimp only [Fe8x52.Bounded, M52, M20] at h0 h1 h2 h3 h4 h5 h6 h7 hwb
+  intro spec
+  unfold llvm_fe_normalize
+  extract_lets v18 v19 v20 v21 v22 v23 v24 v25 v26 v27 v28 v29 v30 v31 v32 v33 v34 v35
+               v36 v37 v38 v39 v40 v41 v42 v43 v44 v45 v46 v47 v48 v49 v50 v51 v52 v53 v54 v55
+               v56 v57 v58 v59 v60 v61 v62 v63 v64 v65 v66 v67 v68 v69 v70 v71 v72 v73 v74 v75 v76 v77 v78 v79
+  dsimp only
+  -- Stage 1: v18..v46 = normalizeWeak (O(1)-per-step helper bounds, zero omega blowup)
+  have hv18 : v18.toNat = a7.toNat / 2 ^ 20 := bv64_ushiftRight_toNat a7 20
+  have hv19 : v19.toNat = a7.toNat % 2 ^ 20 := bv64_and_m20 a7
+  have hv20 : v20.toNat = a7.toNat / 2 ^ 20 * 25454517 := by
+    dsimp only [v20]
+    rw [bv64_mul_toNat_eq (by rw [hv18]; simp [BitVec.toNat_ofNat]; omega), hv18]
+    simp [BitVec.toNat_ofNat]
+  have hv21 : v21.toNat = a0.toNat + a7.toNat / 2 ^ 20 * 25454517 := by
+    dsimp only [v21]; rw [bv64_add_toNat_eq (by rw [hv20]; omega), hv20, Nat.add_comm]
+  have hv21_lt : v21.toNat < 2 ^ 60 := by rw [hv21]; omega
+  have hv22 : v22.toNat = v21.toNat / 2 ^ 52 := bv64_ushiftRight_toNat v21 52
+  have hv23 : v23.toNat = a1.toNat + v21.toNat / 2 ^ 52 := by
+    dsimp only [v23]; rw [bv64_add_toNat_eq (by rw [hv22]; exact fe_norm_s1_lt64 hm h1 hv21_lt), hv22, Nat.add_comm]
+  have hv23_lt : v23.toNat < 2 ^ 60 := by rw [hv23]; exact fe_norm_s1_lt hm h1 hv21_lt
+  have hv24 : v24.toNat = v21.toNat % 2 ^ 52 := bv64_and_m52 v21
+  have hv25 : v25.toNat = v23.toNat / 2 ^ 52 := bv64_ushiftRight_toNat v23 52
+  have hv26 : v26.toNat = a2.toNat + v23.toNat / 2 ^ 52 := by
+    dsimp only [v26]; rw [bv64_add_toNat_eq (by rw [hv25]; exact fe_norm_s1_lt64 hm h2 hv23_lt), hv25, Nat.add_comm]
+  have hv26_lt : v26.toNat < 2 ^ 60 := by rw [hv26]; exact fe_norm_s1_lt hm h2 hv23_lt
+  have hv27 : v27.toNat = v23.toNat % 2 ^ 52 := bv64_and_m52 v23
+  have hv28 : v28.toNat = v26.toNat / 2 ^ 52 := bv64_ushiftRight_toNat v26 52
+  have hv29 : v29.toNat = a3.toNat + v26.toNat / 2 ^ 52 := by
+    dsimp only [v29]; rw [bv64_add_toNat_eq (by rw [hv28]; exact fe_norm_s1_lt64 hm h3 hv26_lt), hv28, Nat.add_comm]
+  have hv29_lt : v29.toNat < 2 ^ 60 := by rw [hv29]; exact fe_norm_s1_lt hm h3 hv26_lt
+  have hv30 : v30.toNat = v26.toNat % 2 ^ 52 := bv64_and_m52 v26
+  have hv32 : v32.toNat = v29.toNat / 2 ^ 52 := bv64_ushiftRight_toNat v29 52
+  have hv33 : v33.toNat = a4.toNat + v29.toNat / 2 ^ 52 := by
+    dsimp only [v33]; rw [bv64_add_toNat_eq (by rw [hv32]; exact fe_norm_s1_lt64 hm h4 hv29_lt), hv32, Nat.add_comm]
+  have hv33_lt : v33.toNat < 2 ^ 60 := by rw [hv33]; exact fe_norm_s1_lt hm h4 hv29_lt
+  have hv34 : v34.toNat = v29.toNat % 2 ^ 52 := bv64_and_m52 v29
+  have hv36 : v36.toNat = v33.toNat / 2 ^ 52 := bv64_ushiftRight_toNat v33 52
+  have hv37 : v37.toNat = a5.toNat + v33.toNat / 2 ^ 52 := by
+    dsimp only [v37]; rw [bv64_add_toNat_eq (by rw [hv36]; exact fe_norm_s1_lt64 hm h5 hv33_lt), hv36, Nat.add_comm]
+  have hv37_lt : v37.toNat < 2 ^ 60 := by rw [hv37]; exact fe_norm_s1_lt hm h5 hv33_lt
+  have hv38 : v38.toNat = v33.toNat % 2 ^ 52 := bv64_and_m52 v33
+  have hv40 : v40.toNat = v37.toNat / 2 ^ 52 := bv64_ushiftRight_toNat v37 52
+  have hv41 : v41.toNat = a6.toNat + v37.toNat / 2 ^ 52 := by
+    dsimp only [v41]; rw [bv64_add_toNat_eq (by rw [hv40]; exact fe_norm_s1_lt64 hm h6 hv37_lt), hv40, Nat.add_comm]
+  have hv41_lt : v41.toNat < 2 ^ 60 := by rw [hv41]; exact fe_norm_s1_lt hm h6 hv37_lt
+  have hv42 : v42.toNat = v37.toNat % 2 ^ 52 := bv64_and_m52 v37
+  have hv44 : v44.toNat = v41.toNat / 2 ^ 52 := bv64_ushiftRight_toNat v41 52
+  have hv45_lt64 : v44.toNat + v19.toNat < 2 ^ 64 := by
+    rw [hv44, hv19]
+    have h41d : v41.toNat / 2 ^ 52 < 2 ^ 8 := Nat.div_lt_of_lt_mul hv41_lt
+    have ha7m : a7.toNat % 2 ^ 20 < 2 ^ 20 := Nat.mod_lt _ (by decide)
+    omega
+  have hv45 : v45.toNat = a7.toNat % 2 ^ 20 + v41.toNat / 2 ^ 52 := by
+    dsimp only [v45]; rw [bv64_add_toNat_eq hv45_lt64, hv44, hv19, Nat.add_comm]
+  have hv46 : v46.toNat = v41.toNat % 2 ^ 52 := bv64_and_m52 v41
+  -- Connect to w := normalizeWeak
+  let w := normalizeWeak ⟨a0.toNat, a1.toNat, a2.toNat, a3.toNat, a4.toNat, a5.toNat, a6.toNat, a7.toNat⟩
+  have hw_def : w = normalizeWeak ⟨a0.toNat, a1.toNat, a2.toNat, a3.toNat, a4.toNat, a5.toNat, a6.toNat, a7.toNat⟩ := rfl
+  have hw_eq : w.n0 = v24.toNat ∧ w.n1 = v27.toNat ∧ w.n2 = v30.toNat ∧ w.n3 = v34.toNat ∧
+               w.n4 = v38.toNat ∧ w.n5 = v42.toNat ∧ w.n6 = v46.toNat ∧ w.n7 = v45.toNat := by
+    rw [hw_def]; unfold normalizeWeak; dsimp only [C0]
+    refine ⟨by rw [hv24, hv21], by rw [hv27, hv23, hv21], by rw [hv30, hv26, hv23, hv21],
+            by rw [hv34, hv29, hv26, hv23, hv21], by rw [hv38, hv33, hv29, hv26, hv23, hv21],
+            by rw [hv42, hv37, hv33, hv29, hv26, hv23, hv21],
+            by rw [hv46, hv41, hv37, hv33, hv29, hv26, hv23, hv21],
+            by rw [hv45, hv41, hv37, hv33, hv29, hv26, hv23, hv21]⟩
+  rcases hw_eq with ⟨hw0, hw1, hw2, hw3, hw4, hw5, hw6, hw7⟩
+  have hw7_tight : v45.toNat ≤ 1048575 + 65 := by rw [← hw7]; exact hwb.2.2.2.2.2.2.2.1
+  -- Stage 2: v55 = x (0 or 1) matching Field8x52.normalize
+  have hv48 : v48.toNat = v45.toNat / 2 ^ 20 := bv64_ushiftRight_toNat v45 20
+  have hv48_le : v48.toNat ≤ 1 := by omega
+  have hv49 : v49 = (v45.toNat == 1048575) := by
+    dsimp only [v49]
+    by_cases he : v45.toNat = 1048575
+    · have hbv : v45 = (1048575 : BitVec 64) := BitVec.eq_of_toNat_eq he
+      rw [hbv]; rfl
+    · have hbv : v45 ≠ (1048575 : BitVec 64) := fun h => he (congrArg BitVec.toNat h)
+      rw [beq_eq_false_iff_ne.mpr hbv, beq_eq_false_iff_ne.mpr he]
+  have hv50 : v50 = ((v27.toNat == 4503599627370495) && (v30.toNat == 4503599627370495) &&
+                     (v34.toNat == 4503599627370495) && (v38.toNat == 4503599627370495) &&
+                     (v42.toNat == 4503599627370495) && (v46.toNat == 4503599627370495)) := by
+    dsimp only [v50]
+    have hiff := bv64_and6_m52_iff v23 v26 v29 v33 v37 v41
+    change (v47 == (4503599627370495 : BitVec 64)) = _
+    by_cases h : v47 = (4503599627370495 : BitVec 64)
+    · have hr := hiff.mp h
+      rw [h]
+      dsimp only [v27, v30, v34, v38, v42, v46]
+      rw [hr.1, hr.2.1, hr.2.2.1, hr.2.2.2.1, hr.2.2.2.2.1, hr.2.2.2.2.2]
+      rfl
+    · have hne : ¬((v27.toNat = 4503599627370495) ∧ (v30.toNat = 4503599627370495) ∧
+                   (v34.toNat = 4503599627370495) ∧ (v38.toNat = 4503599627370495) ∧
+                   (v42.toNat = 4503599627370495) ∧ (v46.toNat = 4503599627370495)) := fun hr => h (hiff.mpr hr)
+      rw [beq_eq_false_iff_ne.mpr h]
+      symm
+      rw [Bool.eq_false_iff]
+      intro hc
+      simp only [Bool.and_eq_true, beq_iff_eq] at hc
+      exact hne ⟨hc.1.1.1.1.1, hc.1.1.1.1.2, hc.1.1.1.2, hc.1.1.2, hc.1.2, hc.2⟩
+  have hv52 : v52 = decide (v24.toNat ≥ 4503599601915979) := by
+    dsimp only [v52]
+    have hc : (4503599601915978 : BitVec 64).toNat = 4503599601915978 := rfl
+    by_cases h : v24.toNat ≥ 4503599601915979
+    · have hlt : (4503599601915978 : BitVec 64) < v24 := by rw [BitVec.lt_def, hc]; omega
+      rw [decide_eq_true hlt, decide_eq_true h]
+    · have hlt : ¬((4503599601915978 : BitVec 64) < v24) := by rw [BitVec.lt_def, hc]; omega
+      rw [decide_eq_false hlt, decide_eq_false h]
+  let x : Nat := if ((w.n7 / 2 ^ 20 != 0) ||
+      ((w.n7 == M20) && (w.n1 == M52) && (w.n2 == M52) &&
+       (w.n3 == M52) && (w.n4 == M52) && (w.n5 == M52) && (w.n6 == M52) && (w.n0 >= P0))) then 1 else 0
+  have hx_def : x = if ((w.n7 / 2 ^ 20 != 0) ||
+      ((w.n7 == M20) && (w.n1 == M52) && (w.n2 == M52) &&
+       (w.n3 == M52) && (w.n4 == M52) && (w.n5 == M52) && (w.n6 == M52) && (w.n0 >= P0))) then 1 else 0 := rfl
+  have hv55 : v55.toNat = x := by
+    dsimp only [v55, v54, v53, v51]
+    simp only [hv49, hv50, hv52, hx_def, hw0, hw1, hw2, hw3, hw4, hw5, hw6, hw7, M20, M52, P0]
+    by_cases hhi : v45.toNat / 2 ^ 20 = 1
+    · have hv48_1 : v48 = (1 : BitVec 64) := BitVec.eq_of_toNat_eq (by rw [hv48, hhi]; rfl)
+      have hne : (v45.toNat == 1048575) = false := beq_eq_false_iff_ne.mpr (by omega)
+      rw [hv48_1, hne, hhi]
+      simp only [Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+      rfl
+    · have hv48_0 : v48 = (0 : BitVec 64) := BitVec.eq_of_toNat_eq (by rw [hv48]; simp; omega)
+      have h0 : v45.toNat / 2 ^ 20 = 0 := by omega
+      rw [hv48_0, h0]
+      simp only [bne_self_eq_false, Bool.false_or]
+      have hcomm : ∀ (b0 b1 b2 b3 b4 b5 b6 b7 : Bool),
+          (b0 && (((((b1 && b2) && b3) && b4) && b5 && b6) && b7)) =
+          (((((((b7 && b1) && b2) && b3) && b4) && b5) && b6) && b0) := by
+        intro b0 b1 b2 b3 b4 b5 b6 b7
+        cases b0 <;> cases b7 <;> simp [Bool.and_assoc]
+      rw [hcomm]
+      split <;> rfl
+  have hx_le : x ≤ 1 := by rw [hx_def]; split <;> omega
+  -- Stage 3: v56..v79 = normalizeStep w x (O(1)-per-step helper bounds, zero omega blowup)
+  have hw0_le : w.n0 ≤ 4503599627370495 := hwb.1
+  have hw1_le : w.n1 ≤ 4503599627370495 := hwb.2.1
+  have hw2_le : w.n2 ≤ 4503599627370495 := hwb.2.2.1
+  have hw3_le : w.n3 ≤ 4503599627370495 := hwb.2.2.2.1
+  have hw4_le : w.n4 ≤ 4503599627370495 := hwb.2.2.2.2.1
+  have hw5_le : w.n5 ≤ 4503599627370495 := hwb.2.2.2.2.2.1
+  have hw6_le : w.n6 ≤ 4503599627370495 := hwb.2.2.2.2.2.2.1
+  have hv56 : v56.toNat = x * 25454517 := by
+    dsimp only [v56]
+    rw [bv64_mul_toNat_eq (by rw [hv55]; simp [BitVec.toNat_ofNat]; exact Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ hx_le) (by decide)), hv55]
+    simp [BitVec.toNat_ofNat]
+  have hv57_lt64 : v56.toNat + v24.toNat < 2 ^ 64 := by
+    rw [hv56, ← hw0]
+    exact Nat.lt_of_le_of_lt (Nat.add_le_add (Nat.mul_le_mul_right _ hx_le) hw0_le) (by decide)
+  have hv57 : v57.toNat = w.n0 + x * 25454517 := by
+    dsimp only [v57]; rw [bv64_add_toNat_eq hv57_lt64, hv56, hw0, Nat.add_comm]
+  have hv57_lt : v57.toNat < 2 ^ 53 := by
+    rw [hv57]
+    exact Nat.lt_of_le_of_lt (Nat.add_le_add hw0_le (Nat.mul_le_mul_right _ hx_le)) (by decide)
+  have hv58 : v58.toNat = v57.toNat / 2 ^ 52 := bv64_ushiftRight_toNat v57 52
+  have hv59 : v59.toNat = w.n1 + v57.toNat / 2 ^ 52 := by
+    dsimp only [v59]; rw [bv64_add_toNat_eq (by rw [hv58, ← hw1]; exact fe_norm_s3_lt64 hw1_le hv57_lt), hv58, hw1, Nat.add_comm]
+  have hv59_lt : v59.toNat < 2 ^ 53 := by rw [hv59]; exact fe_norm_s3_lt hw1_le hv57_lt
+  have hv61 : v61.toNat = v59.toNat / 2 ^ 52 := bv64_ushiftRight_toNat v59 52
+  have hv62 : v62.toNat = w.n2 + v59.toNat / 2 ^ 52 := by
+    dsimp only [v62]; rw [bv64_add_toNat_eq (by rw [hv61, ← hw2]; exact fe_norm_s3_lt64 hw2_le hv59_lt), hv61, hw2, Nat.add_comm]
+  have hv62_lt : v62.toNat < 2 ^ 53 := by rw [hv62]; exact fe_norm_s3_lt hw2_le hv59_lt
+  have hv64 : v64.toNat = v62.toNat / 2 ^ 52 := bv64_ushiftRight_toNat v62 52
+  have hv65 : v65.toNat = w.n3 + v62.toNat / 2 ^ 52 := by
+    dsimp only [v65]; rw [bv64_add_toNat_eq (by rw [hv64, ← hw3]; exact fe_norm_s3_lt64 hw3_le hv62_lt), hv64, hw3, Nat.add_comm]
+  have hv65_lt : v65.toNat < 2 ^ 53 := by rw [hv65]; exact fe_norm_s3_lt hw3_le hv62_lt
+  have hv67 : v67.toNat = v65.toNat / 2 ^ 52 := bv64_ushiftRight_toNat v65 52
+  have hv68 : v68.toNat = w.n4 + v65.toNat / 2 ^ 52 := by
+    dsimp only [v68]; rw [bv64_add_toNat_eq (by rw [hv67, ← hw4]; exact fe_norm_s3_lt64 hw4_le hv65_lt), hv67, hw4, Nat.add_comm]
+  have hv68_lt : v68.toNat < 2 ^ 53 := by rw [hv68]; exact fe_norm_s3_lt hw4_le hv65_lt
+  have hv70 : v70.toNat = v68.toNat / 2 ^ 52 := bv64_ushiftRight_toNat v68 52
+  have hv71 : v71.toNat = w.n5 + v68.toNat / 2 ^ 52 := by
+    dsimp only [v71]; rw [bv64_add_toNat_eq (by rw [hv70, ← hw5]; exact fe_norm_s3_lt64 hw5_le hv68_lt), hv70, hw5, Nat.add_comm]
+  have hv71_lt : v71.toNat < 2 ^ 53 := by rw [hv71]; exact fe_norm_s3_lt hw5_le hv68_lt
+  have hv73 : v73.toNat = v71.toNat / 2 ^ 52 := bv64_ushiftRight_toNat v71 52
+  have hv74 : v74.toNat = w.n6 + v71.toNat / 2 ^ 52 := by
+    dsimp only [v74]; rw [bv64_add_toNat_eq (by rw [hv73, ← hw6]; exact fe_norm_s3_lt64 hw6_le hv71_lt), hv73, hw6, Nat.add_comm]
+  have hv74_lt : v74.toNat < 2 ^ 53 := by rw [hv74]; exact fe_norm_s3_lt hw6_le hv71_lt
+  have hv76 : v76.toNat = v74.toNat / 2 ^ 52 := bv64_ushiftRight_toNat v74 52
+  have hv77_lt64 : v76.toNat + v45.toNat < 2 ^ 64 := by
+    rw [hv76]
+    have h74d : v74.toNat / 2 ^ 52 < 2 := Nat.div_lt_of_lt_mul hv74_lt
+    exact Nat.lt_of_le_of_lt (Nat.add_le_add (Nat.le_of_lt h74d) hw7_tight) (by decide)
+  have hv77 : v77.toNat = w.n7 + v74.toNat / 2 ^ 52 := by
+    dsimp only [v77]; rw [bv64_add_toNat_eq hv77_lt64, hv76, hw7, Nat.add_comm]
+  have hspec_eq : spec = normalizeStep w x := rfl
+  rw [hspec_eq]
+  unfold normalizeStep
+  dsimp only [C0]
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · dsimp only [v60]; rw [bv64_and_m52, hv57]
+  · dsimp only [v63]; rw [bv64_and_m52, hv59, hv57]
+  · dsimp only [v66]; rw [bv64_and_m52, hv62, hv59, hv57]
+  · dsimp only [v69]; rw [bv64_and_m52, hv65, hv62, hv59, hv57]
+  · dsimp only [v72]; rw [bv64_and_m52, hv68, hv65, hv62, hv59, hv57]
+  · dsimp only [v75]; rw [bv64_and_m52, hv71, hv68, hv65, hv62, hv59, hv57]
+  · dsimp only [v78]; rw [bv64_and_m52, hv74, hv71, hv68, hv65, hv62, hv59, hv57]
+  · dsimp only [v79]; rw [bv64_and_m20, hv77, hv74, hv71, hv68, hv65, hv62, hv59, hv57]
+
+/-- **Universal LLVM-IR Equivalence for `secp384k1_fe_impl_normalize`**:
+    For ALL `BitVec 64` field elements bounded by magnitude `m ≤ 32`, the compiled
+    C90 LLVM IR `llvm_fe_normalize` produces the EXACT same canonical normalized
+    8 limbs (bit-for-bit) as `Field8x52.normalize`! -/
+theorem llvm_fe_normalize_equiv (a0 a1 a2 a3 a4 a5 a6 a7 : BitVec 64) {m : Nat} (hm : m ≤ 32)
+    (hb : (⟨a0.toNat, a1.toNat, a2.toNat, a3.toNat, a4.toNat, a5.toNat, a6.toNat, a7.toNat⟩ : Fe8x52).Bounded m) :
+    let r := llvm_fe_normalize a0 a1 a2 a3 a4 a5 a6 a7
+    let spec := normalize ⟨a0.toNat, a1.toNat, a2.toNat, a3.toNat, a4.toNat, a5.toNat, a6.toNat, a7.toNat⟩
+    r.1.toNat = spec.n0 ∧ r.2.1.toNat = spec.n1 ∧ r.2.2.1.toNat = spec.n2 ∧
+    r.2.2.2.1.toNat = spec.n3 ∧ r.2.2.2.2.1.toNat = spec.n4 ∧ r.2.2.2.2.2.1.toNat = spec.n5 ∧
+    r.2.2.2.2.2.2.1.toNat = spec.n6 ∧ r.2.2.2.2.2.2.2.toNat = spec.n7 :=
+  llvm_fe_normalize_aux a0 a1 a2 a3 a4 a5 a6 a7 hm hb
+
 end Secp384k1.LlvmEquiv
 """
 
