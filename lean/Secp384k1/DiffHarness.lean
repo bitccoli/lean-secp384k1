@@ -21,6 +21,7 @@ import Secp384k1.ECPP
 import Secp384k1.Encoding
 import Secp384k1.TablesDerHash
 import Secp384k1.Sha384
+import Secp384k1.LlvmEquiv
 
 namespace Secp384k1.DiffHarness
 
@@ -462,6 +463,46 @@ def main : IO UInt32 := do
         let secret := Sha384.sha384Hash (prefixByte :: toB48U8 px)
         IO.println s!"ECDH {fmtBytes (Encoding.toB48 sk1)} {fmtBytes (Encoding.toB48 sk2)} {fmtU8 secret}"
     | none => pure ()
+
+  -- Native-speed bit-for-bit verification of translated C90 LLVM-IR kernels
+  -- (`llvm_fe_mul_inner`, `llvm_fe_sqr_inner`, `llvm_fe_normalize`, `llvm_scalar_add`)
+  -- against `Field8x52` / `Scalar6x64` specs across edge cases + 100 PRNG inputs.
+  let bv64 (x : Nat) : BitVec 64 := BitVec.ofNat 64 x
+  let feEq8 (a : Field8x52.Fe8x52)
+      (r : BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64) : Bool :=
+    r.1.toNat == a.n0 && r.2.1.toNat == a.n1 && r.2.2.1.toNat == a.n2 && r.2.2.2.1.toNat == a.n3 &&
+    r.2.2.2.2.1.toNat == a.n4 && r.2.2.2.2.2.1.toNat == a.n5 &&
+    r.2.2.2.2.2.2.1.toNat == a.n6 && r.2.2.2.2.2.2.2.toNat == a.n7
+  let scEq6 (a : Scalar6x64.Scalar6x64)
+      (r : BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64) : Bool :=
+    r.1.toNat == a.d0 && r.2.1.toNat == a.d1 && r.2.2.1.toNat == a.d2 &&
+    r.2.2.2.1.toNat == a.d3 && r.2.2.2.2.1.toNat == a.d4 && r.2.2.2.2.2.toNat == a.d5
+  let mut sLlvm : UInt64 := 0x11aa22bb33cc44dd
+  for _ in List.range 100 do
+    let (s1, a) := randFeBounded sLlvm 8
+    let (s2, b) := randFeBounded s1 8
+    let (s3, sa) := randScValid s2
+    let (s4, sb) := randScValid s3
+    sLlvm := s4
+    let rMul := LlvmEquiv.llvm_fe_mul_inner (bv64 a.n0) (bv64 a.n1) (bv64 a.n2) (bv64 a.n3)
+      (bv64 a.n4) (bv64 a.n5) (bv64 a.n6) (bv64 a.n7)
+      (bv64 b.n0) (bv64 b.n1) (bv64 b.n2) (bv64 b.n3)
+      (bv64 b.n4) (bv64 b.n5) (bv64 b.n6) (bv64 b.n7)
+    if !feEq8 (Field8x52.mulInner a b) rMul then
+      IO.eprintln "FAIL: llvm_fe_mul_inner mismatch"; return 1
+    let rSqr := LlvmEquiv.llvm_fe_sqr_inner (bv64 a.n0) (bv64 a.n1) (bv64 a.n2) (bv64 a.n3)
+      (bv64 a.n4) (bv64 a.n5) (bv64 a.n6) (bv64 a.n7)
+    if !feEq8 (Field8x52.sqrInner a) rSqr then
+      IO.eprintln "FAIL: llvm_fe_sqr_inner mismatch"; return 1
+    let rNorm := LlvmEquiv.llvm_fe_normalize (bv64 a.n0) (bv64 a.n1) (bv64 a.n2) (bv64 a.n3)
+      (bv64 a.n4) (bv64 a.n5) (bv64 a.n6) (bv64 a.n7)
+    if !feEq8 (Field8x52.normalize a) rNorm then
+      IO.eprintln "FAIL: llvm_fe_normalize mismatch"; return 1
+    let rAdd := LlvmEquiv.llvm_scalar_add (bv64 sa.d0) (bv64 sa.d1) (bv64 sa.d2) (bv64 sa.d3)
+      (bv64 sa.d4) (bv64 sa.d5) (bv64 sb.d0) (bv64 sb.d1) (bv64 sb.d2) (bv64 sb.d3)
+      (bv64 sb.d4) (bv64 sb.d5)
+    if !scEq6 (Scalar6x64.add sa sb).1 rAdd then
+      IO.eprintln "FAIL: llvm_scalar_add mismatch"; return 1
 
   IO.println "END"
   return 0

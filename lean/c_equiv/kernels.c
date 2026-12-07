@@ -92,3 +92,19 @@ void kernel_scalar_add(uint64_t *r, const uint64_t *a, const uint64_t *b) {
     (void)secp384k1_scalar_add(&out, &x, &y);
     for (i = 0; i < 6; i++) r[i] = out.d[i];
 }
+
+void kernel_fe_mul_inner(uint64_t *r, const uint64_t *a, const uint64_t *b) {
+    uint64_t x[8], y[8], out[8];
+    int i;
+    for (i = 0; i < 8; i++) { x[i] = a[i]; y[i] = b[i]; }
+    secp384k1_fe_mul_inner(out, x, y);
+    for (i = 0; i < 8; i++) r[i] = out[i];
+}
+
+void kernel_fe_sqr_inner(uint64_t *r, const uint64_t *a) {
+    uint64_t x[8], out[8];
+    int i;
+    for (i = 0; i < 8; i++) x[i] = a[i];
+    secp384k1_fe_sqr_inner(out, x);
+    for (i = 0; i < 8; i++) r[i] = out[i];
+}

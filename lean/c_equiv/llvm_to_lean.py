@@ -32,6 +32,8 @@ KERNELS = [
     ("kernel_scalar_negate",     "llvm_scalar_negate",     [("a", 6)], 6),
     ("kernel_scalar_half",       "llvm_scalar_half",       [("a", 6)], 6),
     ("kernel_scalar_add",        "llvm_scalar_add",        [("a", 6), ("b", 6)], 6),
+    ("kernel_fe_mul_inner",      "llvm_fe_mul_inner",      [("a", 8), ("b", 8)], 8),
+    ("kernel_fe_sqr_inner",      "llvm_fe_sqr_inner",      [("a", 8)], 8),
 ]
 
 
