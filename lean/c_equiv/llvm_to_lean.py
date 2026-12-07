@@ -43,12 +43,51 @@ def compile_to_ll() -> str:
 
 
 def extract_function_body(ll: str, fn_name: str) -> tuple[list[str], list[str]]:
-    m = re.search(rf"define\s+(?:dso_local\s+)?void\s+@{fn_name}\(([^)]*)\)[^{{]*\{{(.*?)\n\}}", ll, re.S)
+    m = re.search(rf"define\s+[^{{]*void\s+@{fn_name}\(", ll)
     if not m:
         raise RuntimeError(f"Function @{fn_name} not found in LLVM IR")
-    params_raw = m.group(1)
-    param_names = re.findall(r"(%[a-zA-Z0-9_.]+)\s*(?:,|$)", params_raw)
-    lines = [ln.strip() for ln in m.group(2).splitlines() if ln.strip() and not ln.strip().startswith(";")]
+    # Scan balanced parentheses so attributes like `captures(none)` don't truncate params
+    idx = m.end()
+    depth = 1
+    while idx < len(ll) and depth > 0:
+        if ll[idx] == "(":
+            depth += 1
+        elif ll[idx] == ")":
+            depth -= 1
+        idx += 1
+    if depth != 0:
+        raise RuntimeError(f"Unbalanced parameter list in @{fn_name}")
+    params_raw = ll[m.end():idx - 1]
+    brace_open = ll.find("{", idx)
+    brace_close = ll.find("\n}", brace_open)
+    if brace_open < 0 or brace_close < 0:
+        raise RuntimeError(f"Function body not found for @{fn_name}")
+    # Split top-level comma-separated parameters (ignoring commas inside nested parens)
+    params: list[str] = []
+    cur: list[str] = []
+    pdepth = 0
+    for ch in params_raw:
+        if ch == "(":
+            pdepth += 1
+            cur.append(ch)
+        elif ch == ")":
+            pdepth -= 1
+            cur.append(ch)
+        elif ch == "," and pdepth == 0:
+            params.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+    if cur:
+        params.append("".join(cur).strip())
+    param_names = []
+    for p in params:
+        pm = re.search(r"(%[a-zA-Z0-9_.]+)\s*$", p)
+        if not pm:
+            raise RuntimeError(f"Could not extract parameter name from: {p!r}")
+        param_names.append(pm.group(1))
+    body_raw = ll[brace_open + 1:brace_close]
+    lines = [ln.strip() for ln in body_raw.splitlines() if ln.strip() and not ln.strip().startswith(";")]
     return param_names, lines
 
 
@@ -81,13 +120,32 @@ def translate_kernel(ll: str, c_name: str, lean_name: str, inputs: list[tuple[st
         if ln == "ret void":
             continue
 
-        # getelementptr inbounds [i8|i64], ptr %base, i64 offset
-        m = re.match(r"(%[a-zA-Z0-9_.]+)\s*=\s*getelementptr(?:\s+inbounds)?(?:\s+nuw)?\s+(i8|i64),\s*ptr\s+(%[a-zA-Z0-9_.]+),\s*i64\s+(\d+)", ln)
+        # getelementptr [inbounds|nuw|nusw]* [i8|i64], ptr %base, i64 offset
+        m = re.match(r"(%[a-zA-Z0-9_.]+)\s*=\s*getelementptr(?:\s+(?:inbounds|nuw|nusw))*\s+(i8|i64),\s*ptr\s+(%[a-zA-Z0-9_.]+),\s*i64\s+(\d+)", ln)
         if m:
             dst, ty, base, off_s = m.groups()
             off = int(off_s) * (1 if ty == "i8" else 8)
             bname, boff = ptr_base[base]
             ptr_base[dst] = (bname, boff + off)
+            continue
+
+        # funnel shifts: call i64 @llvm.fshr.i64 / @llvm.fshl.i64
+        m = re.match(
+            r"(%[a-zA-Z0-9_.]+)\s*=\s*(?:tail\s+)?call\s+i64\s+@llvm\.(fshr|fshl)\.i64\(i64\s+([^,]+),\s*i64\s+([^,]+),\s*i64\s+(\d+)\)",
+            ln,
+        )
+        if m:
+            dst, kind, hi_s, lo_s, sh_s = m.groups()
+            hi = operand_to_lean(hi_s, env)
+            lo = operand_to_lean(lo_s, env)
+            sh = int(sh_s) % 64
+            vid = var_id(dst)
+            if kind == "fshr":
+                expr = f"({hi} <<< {64 - sh}) ||| ({lo} >>> {sh})"
+            else:
+                expr = f"({hi} <<< {sh}) ||| ({lo} >>> {64 - sh})"
+            lean_lets.append(f"  let {vid} : BitVec 64 := {expr}")
+            env[dst] = vid
             continue
 
         # load i64, ptr %p
