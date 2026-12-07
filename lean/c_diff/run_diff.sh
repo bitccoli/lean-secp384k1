@@ -48,3 +48,37 @@ clang -O2 -Wall -Wextra -Wno-unused-function \
 echo "Running Lean 4 verified reference -> C90 (32-bit) differential test..."
 "${LEAN_BIN}" | "${C_BIN_32}"
 rm -f "${C_BIN_32}"
+
+API_BIN_64="${SCRIPT_DIR}/api_test_64"
+echo "Compiling public C-API end-to-end test (64-bit) with -DVERIFY -fsanitize=${SANITIZERS} ..."
+clang -O2 -Wall -Wextra -Wno-unused-function \
+  -DVERIFY -DSECP384K1_WIDEMUL_INT128 \
+  -DENABLE_MODULE_ECDH -DENABLE_MODULE_RECOVERY \
+  -DENABLE_MODULE_EXTRAKEYS -DENABLE_MODULE_SCHNORRSIG \
+  -DECMULT_WINDOW_SIZE=15 -DECMULT_GEN_PREC_BITS=4 \
+  -fsanitize="${SANITIZERS}" \
+  -I"${REPO_DIR}/src" -I"${REPO_DIR}/include" \
+  "${SCRIPT_DIR}/api_test.c" \
+  "${REPO_DIR}/src/secp384k1.c" \
+  "${REPO_DIR}/src/precomputed_ecmult.c" \
+  "${REPO_DIR}/src/precomputed_ecmult_gen.c" \
+  -o "${API_BIN_64}"
+"${API_BIN_64}"
+rm -f "${API_BIN_64}"
+
+API_BIN_32="${SCRIPT_DIR}/api_test_32"
+echo "Compiling public C-API end-to-end test (32-bit) with -DVERIFY -DUSE_FORCE_WIDEMUL_INT64 -fsanitize=${SANITIZERS} ..."
+clang -O2 -Wall -Wextra -Wno-unused-function \
+  -DVERIFY -DUSE_FORCE_WIDEMUL_INT64 \
+  -DENABLE_MODULE_ECDH -DENABLE_MODULE_RECOVERY \
+  -DENABLE_MODULE_EXTRAKEYS -DENABLE_MODULE_SCHNORRSIG \
+  -DECMULT_WINDOW_SIZE=15 -DECMULT_GEN_PREC_BITS=4 \
+  -fsanitize="${SANITIZERS}" \
+  -I"${REPO_DIR}/src" -I"${REPO_DIR}/include" \
+  "${SCRIPT_DIR}/api_test.c" \
+  "${REPO_DIR}/src/secp384k1.c" \
+  "${REPO_DIR}/src/precomputed_ecmult.c" \
+  "${REPO_DIR}/src/precomputed_ecmult_gen.c" \
+  -o "${API_BIN_32}"
+"${API_BIN_32}"
+rm -f "${API_BIN_32}"
