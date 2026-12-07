@@ -219,9 +219,9 @@ def translate_kernel(ll: str, c_name: str, lean_name: str, inputs: list[tuple[st
             env[dst] = vid
             continue
 
-        # icmp pred i(32|64|128) lhs, rhs
+        # icmp [samesign] pred i(32|64|128) lhs, rhs
         m = re.match(
-            r"(%[a-zA-Z0-9_.]+)\s*=\s*icmp\s+(eq|ne|ult|ugt|ule|uge|slt|sgt|sle|sge)\s+i(32|64|128)\s+([^,]+),\s*([^,\s]+)",
+            r"(%[a-zA-Z0-9_.]+)\s*=\s*icmp(?:\s+samesign)?\s+(eq|ne|ult|ugt|ule|uge|slt|sgt|sle|sge)\s+i(32|64|128)\s+([^,]+),\s*([^,\s]+)",
             ln,
         )
         if m:
