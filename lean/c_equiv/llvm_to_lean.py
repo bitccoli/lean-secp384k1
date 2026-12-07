@@ -23,6 +23,7 @@ OUT_LEAN = REPO_DIR / "lean" / "Secp384k1" / "LlvmEquiv.lean"
 
 KERNELS = [
     ("kernel_fe_normalize_weak", "llvm_fe_normalize_weak", [("a", 8)], 8),
+    ("kernel_fe_normalize",      "llvm_fe_normalize",      [("a", 8)], 8),
     ("kernel_fe_negate_m1",      "llvm_fe_negate_m1",      [("a", 8)], 8),
     ("kernel_fe_add",            "llvm_fe_add",            [("a", 8), ("b", 8)], 8),
     ("kernel_fe_half",           "llvm_fe_half",           [("a", 8)], 8),
@@ -30,12 +31,13 @@ KERNELS = [
     ("kernel_fe_from_storage",   "llvm_fe_from_storage",   [("a", 6)], 8),
     ("kernel_scalar_negate",     "llvm_scalar_negate",     [("a", 6)], 6),
     ("kernel_scalar_half",       "llvm_scalar_half",       [("a", 6)], 6),
+    ("kernel_scalar_add",        "llvm_scalar_add",        [("a", 6), ("b", 6)], 6),
 ]
 
 
 def compile_to_ll() -> str:
     cmd = [
-        "clang", "-O1", "-S", "-emit-llvm",
+        "clang", "-O1", "-mllvm", "-inline-threshold=10000", "-S", "-emit-llvm",
         "-fno-vectorize", "-fno-slp-vectorize",
         f"-I{REPO_DIR / 'src'}", f"-I{REPO_DIR / 'include'}",
         str(KERNELS_C), "-o", "-"
@@ -169,18 +171,19 @@ def translate_kernel(ll: str, c_name: str, lean_name: str, inputs: list[tuple[st
             stores[boff // 8] = operand_to_lean(val_op, env)
             continue
 
-        # zext i64 to i128
-        m = re.match(r"(%[a-zA-Z0-9_.]+)\s*=\s*zext(?:\s+nneg)?\s+i64\s+([^,\s]+)\s+to\s+i128", ln)
+        # zext i(32|64) to i(64|128)
+        m = re.match(r"(%[a-zA-Z0-9_.]+)\s*=\s*zext(?:\s+nneg)?\s+i(32|64)\s+([^,\s]+)\s+to\s+i(64|128)", ln)
         if m:
-            dst, src_s = m.groups()
-            src = operand_to_lean(src_s, env, 64)
+            dst, sw_s, src_s, dw_s = m.groups()
+            src = operand_to_lean(src_s, env, int(sw_s))
+            dw = int(dw_s)
             vid = var_id(dst)
-            lean_lets.append(f"  let {vid} : BitVec 128 := BitVec.zeroExtend 128 {src}")
+            lean_lets.append(f"  let {vid} : BitVec {dw} := BitVec.zeroExtend {dw} {src}")
             env[dst] = vid
             continue
 
-        # zext i1 to i64 / i128
-        m = re.match(r"(%[a-zA-Z0-9_.]+)\s*=\s*zext\s+i1\s+([^,\s]+)\s+to\s+i(64|128)", ln)
+        # zext i1 to i(32|64|128)
+        m = re.match(r"(%[a-zA-Z0-9_.]+)\s*=\s*zext\s+i1\s+([^,\s]+)\s+to\s+i(32|64|128)", ln)
         if m:
             dst, src_s, w_s = m.groups()
             w = int(w_s)
@@ -190,19 +193,20 @@ def translate_kernel(ll: str, c_name: str, lean_name: str, inputs: list[tuple[st
             env[dst] = vid
             continue
 
-        # trunc i128 to i64
-        m = re.match(r"(%[a-zA-Z0-9_.]+)\s*=\s*trunc(?:\s+(?:nuw|nsw))*\s+i128\s+([^,\s]+)\s+to\s+i64", ln)
+        # trunc i(64|128) to i(32|64)
+        m = re.match(r"(%[a-zA-Z0-9_.]+)\s*=\s*trunc(?:\s+(?:nuw|nsw))*\s+i(64|128)\s+([^,\s]+)\s+to\s+i(32|64)", ln)
         if m:
-            dst, src_s = m.groups()
-            src = operand_to_lean(src_s, env, 128)
+            dst, sw_s, src_s, dw_s = m.groups()
+            src = operand_to_lean(src_s, env, int(sw_s))
+            dw = int(dw_s)
             vid = var_id(dst)
-            lean_lets.append(f"  let {vid} : BitVec 64 := BitVec.truncate 64 {src}")
+            lean_lets.append(f"  let {vid} : BitVec {dw} := BitVec.truncate {dw} {src}")
             env[dst] = vid
             continue
 
-        # icmp pred i64/i128 lhs, rhs
+        # icmp pred i(32|64|128) lhs, rhs
         m = re.match(
-            r"(%[a-zA-Z0-9_.]+)\s*=\s*icmp\s+(eq|ne|ult|ugt|ule|uge)\s+i(64|128)\s+([^,]+),\s*([^,\s]+)",
+            r"(%[a-zA-Z0-9_.]+)\s*=\s*icmp\s+(eq|ne|ult|ugt|ule|uge|slt|sgt|sle|sge)\s+i(32|64|128)\s+([^,]+),\s*([^,\s]+)",
             ln,
         )
         if m:
@@ -217,15 +221,36 @@ def translate_kernel(ll: str, c_name: str, lean_name: str, inputs: list[tuple[st
                 "ugt": f"decide ({rhs} < {lhs})",
                 "ule": f"decide ({lhs} ≤ {rhs})",
                 "uge": f"decide ({rhs} ≤ {lhs})",
+                "slt": f"BitVec.slt {lhs} {rhs}",
+                "sgt": f"BitVec.slt {rhs} {lhs}",
+                "sle": f"BitVec.sle {lhs} {rhs}",
+                "sge": f"BitVec.sle {rhs} {lhs}",
             }
             vid = var_id(dst)
             lean_lets.append(f"  let {vid} : Bool := {pred_map[pred]}")
             env[dst] = vid
             continue
 
-        # select i1 cond, i64/i128 a, i64/i128 b
+        # select i1 cond, i1 a, i1 b
         m = re.match(
-            r"(%[a-zA-Z0-9_.]+)\s*=\s*select\s+i1\s+([^,]+),\s*i(64|128)\s+([^,]+),\s*i(?:64|128)\s+([^,\s]+)",
+            r"(%[a-zA-Z0-9_.]+)\s*=\s*select\s+i1\s+([^,]+),\s*i1\s+([^,]+),\s*i1\s+([^,\s]+)",
+            ln,
+        )
+        if m:
+            dst, cond_s, t_s, f_s = m.groups()
+            def bool_op1(s: str) -> str:
+                s = s.strip()
+                if s in env: return env[s]
+                if s in ("true", "false"): return s
+                raise RuntimeError(f"Unsupported i1 operand: {s}")
+            vid = var_id(dst)
+            lean_lets.append(f"  let {vid} : Bool := if {bool_op1(cond_s)} then {bool_op1(t_s)} else {bool_op1(f_s)}")
+            env[dst] = vid
+            continue
+
+        # select i1 cond, i(32|64|128) a, b
+        m = re.match(
+            r"(%[a-zA-Z0-9_.]+)\s*=\s*select\s+i1\s+([^,]+),\s*i(32|64|128)\s+([^,]+),\s*i(?:32|64|128)\s+([^,\s]+)",
             ln,
         )
         if m:
@@ -239,9 +264,31 @@ def translate_kernel(ll: str, c_name: str, lean_name: str, inputs: list[tuple[st
             env[dst] = vid
             continue
 
-        # binary i64 / i128 op
+        # binary i1 op (and/or/xor on Bool)
         m = re.match(
-            r"(%[a-zA-Z0-9_.]+)\s*=\s*(add|sub|mul|and|or|xor|lshr|shl)(?:\s+(?:nuw|nsw|exact|disjoint))*\s+i(64|128)\s+([^,]+),\s*([^,\s]+)",
+            r"(%[a-zA-Z0-9_.]+)\s*=\s*(and|or|xor)\s+i1\s+([^,]+),\s*([^,\s]+)",
+            ln,
+        )
+        if m:
+            dst, op, lhs_s, rhs_s = m.groups()
+            def bool_op(s: str) -> str:
+                s = s.strip()
+                if s in env: return env[s]
+                if s == "true": return "true"
+                if s == "false": return "false"
+                raise RuntimeError(f"Unsupported i1 operand: {s}")
+            lhs, rhs = bool_op(lhs_s), bool_op(rhs_s)
+            vid = var_id(dst)
+            if op == "and": expr = f"({lhs} && {rhs})"
+            elif op == "or": expr = f"({lhs} || {rhs})"
+            else: expr = f"({lhs} != {rhs})"
+            lean_lets.append(f"  let {vid} : Bool := {expr}")
+            env[dst] = vid
+            continue
+
+        # binary i(32|64|128) op
+        m = re.match(
+            r"(%[a-zA-Z0-9_.]+)\s*=\s*(add|sub|mul|and|or|xor|lshr|shl|ashr)(?:\s+(?:nuw|nsw|exact|disjoint))*\s+i(32|64|128)\s+([^,]+),\s*([^,\s]+)",
             ln,
         )
         if m:
@@ -260,7 +307,9 @@ def translate_kernel(ll: str, c_name: str, lean_name: str, inputs: list[tuple[st
                 "shl": "<<<",
             }
             vid = var_id(dst)
-            if op in ("lshr", "shl") and re.fullmatch(r"\d+", rhs_s.strip()):
+            if op == "ashr" and re.fullmatch(r"\d+", rhs_s.strip()):
+                expr = f"BitVec.sshiftRight {lhs} {int(rhs_s.strip())}"
+            elif op in ("lshr", "shl") and re.fullmatch(r"\d+", rhs_s.strip()):
                 expr = f"{lhs} {op_map[op]} {int(rhs_s.strip())}"
             else:
                 expr = f"{lhs} {op_map[op]} {rhs}"
@@ -809,6 +858,245 @@ theorem llvm_scalar_negate_equiv (a0 a1 a2 a3 a4 a5 : BitVec 64)
       have hconst : (18446744073709551614 : BitVec 64).toNat = 18446744073709551614 := rfl
       rw [hconst]
       omega
+
+private theorem bv64_fshl63_toNat (hi lo : BitVec 64) :
+    ((hi <<< 63) ||| (lo >>> 1)).toNat = lo.toNat / 2 + (hi.toNat % 2) * 2 ^ 63 := by
+  have hlo : (lo >>> 1).toNat < 2 ^ 63 := by
+    rw [bv64_ushiftRight_toNat]; have := lo.isLt; omega
+  rw [bv64_shl_or_lo (by decide) hlo, bv64_ushiftRight_toNat]
+
+private theorem bv64_carry_add (x y : BitVec 64) :
+    (if decide (x + y < x) = true then (1 : BitVec 64) else 0).toNat = (x.toNat + y.toNat) / 2 ^ 64 := by
+  have hx := x.isLt; have hy := y.isLt
+  by_cases hc : x.toNat + y.toNat < 2 ^ 64
+  · have hsum : (x + y).toNat = x.toNat + y.toNat := bv64_add_toNat_eq hc
+    have hnotlt : ¬(x + y < x) := by
+      intro hlt; rw [BitVec.lt_def, hsum] at hlt; omega
+    simp only [hnotlt, decide_false, Bool.false_eq_true, ↓reduceIte, show (0 : BitVec 64).toNat = 0 from rfl]
+    omega
+  · have hsum : (x + y).toNat = x.toNat + y.toNat - 2 ^ 64 := by
+      rw [BitVec.toNat_add]; omega
+    have hlt : x + y < x := by
+      rw [BitVec.lt_def, hsum]; omega
+    simp only [hlt, decide_true, ↓reduceIte, show (1 : BitVec 64).toNat = 1 from rfl]
+    omega
+
+private theorem bv128_carry_add (x y : BitVec 64) :
+    (if decide (x + y < x) = true then (1 : BitVec 128) else 0).toNat = (x.toNat + y.toNat) / 2 ^ 64 := by
+  have hx := x.isLt; have hy := y.isLt
+  by_cases hc : x.toNat + y.toNat < 2 ^ 64
+  · have hsum : (x + y).toNat = x.toNat + y.toNat := bv64_add_toNat_eq hc
+    have hnotlt : ¬(x + y < x) := by
+      intro hlt; rw [BitVec.lt_def, hsum] at hlt; omega
+    simp only [hnotlt, decide_false, Bool.false_eq_true, ↓reduceIte, show (0 : BitVec 128).toNat = 0 from rfl]
+    omega
+  · have hsum : (x + y).toNat = x.toNat + y.toNat - 2 ^ 64 := by
+      rw [BitVec.toNat_add]; omega
+    have hlt : x + y < x := by
+      rw [BitVec.lt_def, hsum]; omega
+    simp only [hlt, decide_true, ↓reduceIte, show (1 : BitVec 128).toNat = 1 from rfl]
+    omega
+
+private theorem llvm_scalar_half_even (a0 a1 a2 a3 a4 a5 : BitVec 64)
+    (h0 : a0 &&& (1 : BitVec 64) = 0) :
+    llvm_scalar_half a0 a1 a2 a3 a4 a5 =
+      ((a1 <<< 63) ||| (a0 >>> 1), (a2 <<< 63) ||| (a1 >>> 1),
+       (a3 <<< 63) ||| (a2 >>> 1), (a4 <<< 63) ||| (a3 >>> 1),
+       (a5 <<< 63) ||| (a4 >>> 1), a5 >>> 1) := by
+  unfold llvm_scalar_half
+  extract_lets v14 v15 v16 v17 v18 v19 v20 v21 v22 v23 v24 v25 v26 v27 v28 v29 v30 v31 v32 v33 v34
+               v35 v36 v37 v38 v39 v40 v41 v42 v43 v44 v45 v46 v47 v48 v49 v50 v51 v52
+  have h15 : v15 = 0 := by dsimp only [v15, v14]; rw [h0]; rfl
+  have h17 : v17 = 0 := by dsimp only [v17]; rw [h15]; exact BitVec.zero_and
+  have h18 : v18 = v16 := by dsimp only [v18]; rw [h17]; exact BitVec.add_zero _
+  have h19 : v19 = false := by dsimp only [v19]; rw [h18]; exact decide_eq_false (BitVec.lt_irrefl _)
+  have h21 : v21 = 0 := by dsimp only [v21]; rw [h15]; exact BitVec.zero_and
+  have h22 : v22 = 0 := by dsimp only [v22]; rw [h19]; rfl
+  have h23 : v23 = 0 := by dsimp only [v23]; rw [h21, h22]; rfl
+  have h24 : v24 = v20 := by dsimp only [v24]; rw [h23]; exact BitVec.zero_add _
+  have h25 : v25 = false := by
+    dsimp only [v25]; rw [h24, h23]
+    exact decide_eq_false (by rw [BitVec.lt_def]; simp)
+  have h26 : v26 = 0 := by dsimp only [v26]; rw [h25]; rfl
+  have h29 : v29 = 0 := by dsimp only [v29]; rw [h15]; exact BitVec.zero_and
+  have h30 : v30 = 0 := by dsimp only [v30]; rw [h29]; rfl
+  have h31 : v31 = v28 := by dsimp only [v31]; rw [h30]; exact BitVec.add_zero _
+  have h32 : v32 = v28 := by dsimp only [v32]; rw [h31, h26]; exact BitVec.add_zero _
+  have htrunc : ∀ x : BitVec 64, BitVec.truncate 64 (BitVec.zeroExtend 128 x) = x := fun x =>
+    BitVec.eq_of_toNat_eq (by rw [bv128_trunc_toNat, bv128_zext_toNat, Nat.mod_eq_of_lt x.isLt])
+  have hshr : ∀ x : BitVec 64, BitVec.zeroExtend 128 x >>> 64 = 0 := fun x =>
+    BitVec.eq_of_toNat_eq (by rw [bv128_ushiftRight_toNat, bv128_zext_toNat]; simp; have := x.isLt; omega)
+  have h33 : v33 = v27 := by dsimp only [v33]; rw [h32]; exact htrunc v27
+  have h34 : v34 = 0 := by dsimp only [v34]; rw [h32]; exact hshr v27
+  have h37 : v37 = 0 := by dsimp only [v37]; rw [h15]; rfl
+  have h38 : v38 = v36 := by dsimp only [v38]; rw [h37]; exact BitVec.add_zero _
+  have h39 : v39 = v36 := by dsimp only [v39]; rw [h38, h34]; exact BitVec.add_zero _
+  have h40 : v40 = v35 := by dsimp only [v40]; rw [h39]; exact htrunc v35
+  have h41 : v41 = 0 := by dsimp only [v41]; rw [h39]; exact hshr v35
+  have h44 : v44 = v43 := by dsimp only [v44]; rw [h37]; exact BitVec.add_zero _
+  have h45 : v45 = v43 := by dsimp only [v45]; rw [h44, h41]; exact BitVec.add_zero _
+  have h46 : v46 = v42 := by dsimp only [v46]; rw [h45]; exact htrunc v42
+  have h47 : v47 = 0 := by dsimp only [v47]; rw [h45]; exact hshr v42
+  have h48 : v48 = 0 := by dsimp only [v48]; rw [h47]; rfl
+  have h50 : v50 = 0 := by dsimp only [v50]; rw [h15]; exact BitVec.zero_and
+  have h51 : v51 = v49 := by dsimp only [v51]; rw [h50]; exact BitVec.add_zero _
+  have h52 : v52 = v49 := by dsimp only [v52]; rw [h51, h48]; exact BitVec.add_zero _
+  rw [h18, h24, h33, h40, h46, h52]
+
+private theorem llvm_scalar_half_odd (a0 a1 a2 a3 a4 a5 : BitVec 64)
+    (h1 : a0 &&& (1 : BitVec 64) = 1) :
+    let t0 := (a0.toNat / 2 + a1.toNat % 2 * 2 ^ 63) + (11366785170630674995 + 1)
+    let t1 := t0 / 2 ^ 64 + (a1.toNat / 2 + a2.toNat % 2 * 2 ^ 63) + 5130594693394684492
+    let t2 := t1 / 2 ^ 64 + (a2.toNat / 2 + a3.toNat % 2 * 2 ^ 63) + 4860397991502200496
+    let t3 := t2 / 2 ^ 64 + (a3.toNat / 2 + a4.toNat % 2 * 2 ^ 63) + 18446744073709551615
+    let t4 := t3 / 2 ^ 64 + (a4.toNat / 2 + a5.toNat % 2 * 2 ^ 63) + 18446744073709551615
+    (fun p : BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 =>
+      p.1.toNat = t0 % 2 ^ 64 ∧ p.2.1.toNat = t1 % 2 ^ 64 ∧
+      p.2.2.1.toNat = t2 % 2 ^ 64 ∧ p.2.2.2.1.toNat = t3 % 2 ^ 64 ∧
+      p.2.2.2.2.1.toNat = t4 % 2 ^ 64 ∧
+      p.2.2.2.2.2.toNat = t4 / 2 ^ 64 + a5.toNat / 2 + 9223372036854775807)
+      (llvm_scalar_half a0 a1 a2 a3 a4 a5) := by
+  intro t0 t1 t2 t3 t4
+  unfold llvm_scalar_half
+  extract_lets v14 v15 v16 v17 v18 v19 v20 v21 v22 v23 v24 v25 v26 v27 v28 v29 v30 v31 v32 v33 v34
+               v35 v36 v37 v38 v39 v40 v41 v42 v43 v44 v45 v46 v47 v48 v49 v50 v51 v52
+  dsimp only
+  have h15 : v15 = BitVec.allOnes 64 := by dsimp only [v15, v14]; rw [h1]; rfl
+  have h17 : v17 = (11366785170630674996 : BitVec 64) := by dsimp only [v17]; rw [h15]; exact BitVec.allOnes_and
+  have h21 : v21 = (5130594693394684492 : BitVec 64) := by dsimp only [v21]; rw [h15]; exact BitVec.allOnes_and
+  have h29 : v29 = (4860397991502200496 : BitVec 64) := by dsimp only [v29]; rw [h15]; exact BitVec.allOnes_and
+  have h50 : v50 = (9223372036854775807 : BitVec 64) := by dsimp only [v50]; rw [h15]; exact BitVec.allOnes_and
+  have hf0 : v16.toNat = a0.toNat / 2 + a1.toNat % 2 * 2 ^ 63 := bv64_fshl63_toNat a1 a0
+  have hf1 : v20.toNat = a1.toNat / 2 + a2.toNat % 2 * 2 ^ 63 := bv64_fshl63_toNat a2 a1
+  have hf2 : v27.toNat = a2.toNat / 2 + a3.toNat % 2 * 2 ^ 63 := bv64_fshl63_toNat a3 a2
+  have hf3 : v35.toNat = a3.toNat / 2 + a4.toNat % 2 * 2 ^ 63 := bv64_fshl63_toNat a4 a3
+  have hf4 : v42.toNat = a4.toNat / 2 + a5.toNat % 2 * 2 ^ 63 := bv64_fshl63_toNat a5 a4
+  have h16lt := v16.isLt; have h20lt := v20.isLt; have h27lt := v27.isLt
+  have h35lt := v35.isLt; have h42lt := v42.isLt; have ha5 := a5.isLt
+  have hstep128 : ∀ (x y : BitVec 64) (c : BitVec 128), c.toNat ≤ 1 →
+      (BitVec.zeroExtend 128 x + BitVec.zeroExtend 128 y + c).toNat = x.toNat + y.toNat + c.toNat := by
+    intro x y c hc
+    have hx := x.isLt; have hy := y.isLt
+    have hxy : (BitVec.zeroExtend 128 x + BitVec.zeroExtend 128 y).toNat = x.toNat + y.toNat := by
+      rw [bv128_add_toNat_eq (by rw [bv128_zext_toNat, bv128_zext_toNat]; omega),
+          bv128_zext_toNat, bv128_zext_toNat]
+    rw [bv128_add_toNat_eq (by rw [hxy]; omega), hxy]
+  have ht0_lt : t0 < 2 * 2 ^ 64 := by dsimp only [t0]; omega
+  have ht1_lt : t1 < 2 * 2 ^ 64 := by dsimp only [t1]; omega
+  have ht2_lt : t2 < 2 * 2 ^ 64 := by dsimp only [t2]; omega
+  have ht3_lt : t3 < 2 * 2 ^ 64 := by dsimp only [t3]; omega
+  have ht4_lt : t4 < 2 * 2 ^ 64 := by dsimp only [t4]; omega
+  have h18_eq : v18 = v16 + (11366785170630674996 : BitVec 64) := by dsimp only [v18]; rw [h17]
+  have h18 : v18.toNat = t0 % 2 ^ 64 := by
+    rw [h18_eq, BitVec.toNat_add, hf0]; dsimp only [t0]; simp [BitVec.toNat_ofNat]
+  have h19_eq : v19 = decide (v16 + (11366785170630674996 : BitVec 64) < v16) := by
+    dsimp only [v19]; rw [h18_eq]
+  have h22 : v22.toNat = t0 / 2 ^ 64 := by
+    dsimp only [v22]; simp only [h19_eq]
+    rw [bv64_carry_add v16 (11366785170630674996 : BitVec 64), hf0]
+    dsimp only [t0]; simp [BitVec.toNat_ofNat]
+  have hand0 : (5130594693394684492 : BitVec 64) &&& v22 = 0 := by
+    dsimp only [v22]; split
+    · apply BitVec.eq_of_toNat_eq; rw [bv64_and_1]; rfl
+    · exact BitVec.and_zero
+  have h23_eq : v23 = (5130594693394684492 : BitVec 64) ||| v22 := by dsimp only [v23]; rw [h21]
+  have h23 : v23.toNat = 5130594693394684492 + t0 / 2 ^ 64 := by
+    rw [h23_eq, bv64_or_eq_add_of_and_zero hand0, h22]; rfl
+  have h24 : v24.toNat = t1 % 2 ^ 64 := by
+    dsimp only [v24]; rw [BitVec.toNat_add, h23, hf1]; apply congrArg (· % 2 ^ 64); dsimp only [t1]; omega
+  have h26 : v26.toNat = t1 / 2 ^ 64 := by
+    dsimp only [v26, v25, v24]; rw [bv128_carry_add, h23, hf1]; apply congrArg (· / 2 ^ 64); dsimp only [t1]; omega
+  have h32 : v32.toNat = t2 := by
+    dsimp only [v32, v31, v30, v28]; rw [h29, hstep128 _ _ _ (by rw [h26]; omega), hf2, h26]
+    dsimp only [t2]; simp [BitVec.toNat_ofNat]; omega
+  have h34 : v34.toNat = t2 / 2 ^ 64 := by dsimp only [v34]; rw [bv128_ushiftRight_toNat, h32]
+  have h37_toNat : v15.toNat = 18446744073709551615 := by rw [h15]; rfl
+  have h39 : v39.toNat = t3 := by
+    dsimp only [v39, v38, v37, v36]; rw [hstep128 _ _ _ (by rw [h34]; omega), hf3, h37_toNat, h34]
+    dsimp only [t3]; omega
+  have h41 : v41.toNat = t3 / 2 ^ 64 := by dsimp only [v41]; rw [bv128_ushiftRight_toNat, h39]
+  have h45 : v45.toNat = t4 := by
+    dsimp only [v45, v44, v43, v37]; rw [hstep128 _ _ _ (by rw [h41]; omega), hf4, h37_toNat, h41]
+    dsimp only [t4]; omega
+  have h48 : v48.toNat = t4 / 2 ^ 64 := by
+    dsimp only [v48, v47]; rw [bv128_trunc_toNat, bv128_ushiftRight_toNat, h45, Nat.mod_eq_of_lt (by omega)]
+  refine ⟨h18, h24, ?_, ?_, ?_, ?_⟩
+  · dsimp only [v33]; rw [bv128_trunc_toNat, h32]
+  · dsimp only [v40]; rw [bv128_trunc_toNat, h39]
+  · dsimp only [v46]; rw [bv128_trunc_toNat, h45]
+  · dsimp only [v52, v51, v49]; rw [h50]
+    have h5a : ((a5 >>> 1) + (9223372036854775807 : BitVec 64)).toNat = a5.toNat / 2 + 9223372036854775807 := by
+      rw [bv64_add_toNat_eq (by rw [bv64_ushiftRight_toNat]; simp [BitVec.toNat_ofNat]; omega),
+          bv64_ushiftRight_toNat]; simp [BitVec.toNat_ofNat]
+    have hlt5 : ((a5 >>> 1) + (9223372036854775807 : BitVec 64)).toNat + v48.toNat < 2 ^ 64 := by
+      rw [h5a, h48]; clear_value t0 t1 t2 t3 t4; omega
+    rw [bv64_add_toNat_eq hlt5, h5a, h48]; clear_value t0 t1 t2 t3 t4; omega
+
+private theorem half_limb_div64 {x y : Nat} (hx : x < 2 ^ 64) :
+    (x / 2 + y % 2 * 2 ^ 63) / 2 ^ 64 = 0 := Nat.div_eq_of_lt (by omega)
+
+private theorem half_limb_mod64 {x y : Nat} (hx : x < 2 ^ 64) :
+    (x / 2 + y % 2 * 2 ^ 63) % 2 ^ 64 = x / 2 + y % 2 * 2 ^ 63 := Nat.mod_eq_of_lt (by omega)
+
+private theorem scalar_half_even_spec (d0 d1 d2 d3 d4 d5 : Nat)
+    (h0 : d0 < 2 ^ 64) (h1 : d1 < 2 ^ 64) (h2 : d2 < 2 ^ 64)
+    (h3 : d3 < 2 ^ 64) (h4 : d4 < 2 ^ 64) (hpar : d0 % 2 = 0) :
+    Scalar6x64.half ⟨d0, d1, d2, d3, d4, d5⟩ =
+      ⟨d0 / 2 + d1 % 2 * 2 ^ 63, d1 / 2 + d2 % 2 * 2 ^ 63,
+       d2 / 2 + d3 % 2 * 2 ^ 63, d3 / 2 + d4 % 2 * 2 ^ 63,
+       d4 / 2 + d5 % 2 * 2 ^ 63, d5 / 2⟩ := by
+  unfold Scalar6x64.half
+  dsimp only
+  rw [hpar]
+  repeat rw [Nat.zero_mul]
+  repeat rw [Nat.add_zero]
+  rw [half_limb_div64 h0, Nat.zero_add,
+      half_limb_div64 h1, Nat.zero_add,
+      half_limb_div64 h2, Nat.zero_add,
+      half_limb_div64 h3, Nat.zero_add,
+      half_limb_div64 h4, Nat.zero_add,
+      half_limb_mod64 h0, half_limb_mod64 h1, half_limb_mod64 h2,
+      half_limb_mod64 h3, half_limb_mod64 h4]
+
+/-- **Universal `i128` LLVM-IR Equivalence for `secp384k1_scalar_half`**:
+    For ALL 384-bit scalars `a = (a0..a5 : BitVec 64)`, the compiled C90 `i128`
+    LLVM IR `llvm_scalar_half` produces the EXACT same 6 limbs (bit-for-bit)
+    as `Scalar6x64.half`! -/
+theorem llvm_scalar_half_equiv (a0 a1 a2 a3 a4 a5 : BitVec 64) :
+    let r := llvm_scalar_half a0 a1 a2 a3 a4 a5
+    let spec := Scalar6x64.half ⟨a0.toNat, a1.toNat, a2.toNat, a3.toNat, a4.toNat, a5.toNat⟩
+    r.1.toNat = spec.d0 ∧ r.2.1.toNat = spec.d1 ∧ r.2.2.1.toNat = spec.d2 ∧
+    r.2.2.2.1.toNat = spec.d3 ∧ r.2.2.2.2.1.toNat = spec.d4 ∧ r.2.2.2.2.2.toNat = spec.d5 := by
+  have ha0 := a0.isLt; have ha1 := a1.isLt; have ha2 := a2.isLt
+  have ha3 := a3.isLt; have ha4 := a4.isLt
+  have hbit : a0 &&& (1 : BitVec 64) = 0 ∨ a0 &&& (1 : BitVec 64) = 1 := by
+    have h := bv64_and_1 a0
+    by_cases hpar : a0.toNat % 2 = 0
+    · left; apply BitVec.eq_of_toNat_eq; simp [hpar]
+    · right; apply BitVec.eq_of_toNat_eq; simp; omega
+  rcases hbit with hzero | hone
+  · have hpar : a0.toNat % 2 = 0 := by have := bv64_and_1 a0; rw [hzero] at this; simpa using this.symm
+    dsimp only
+    rw [llvm_scalar_half_even a0 a1 a2 a3 a4 a5 hzero,
+        scalar_half_even_spec _ _ _ _ _ _ ha0 ha1 ha2 ha3 ha4 hpar]
+    exact ⟨bv64_fshl63_toNat a1 a0, bv64_fshl63_toNat a2 a1, bv64_fshl63_toNat a3 a2,
+           bv64_fshl63_toNat a4 a3, bv64_fshl63_toNat a5 a4, bv64_ushiftRight_toNat a5 1⟩
+  · have hpar : a0.toNat % 2 = 1 := by have := bv64_and_1 a0; rw [hone] at this; simpa using this.symm
+    have hspec : Scalar6x64.half ⟨a0.toNat, a1.toNat, a2.toNat, a3.toNat, a4.toNat, a5.toNat⟩ =
+        let t0 := a0.toNat / 2 + a1.toNat % 2 * 2 ^ 63 + (11366785170630674995 + 1)
+        let t1 := t0 / 2 ^ 64 + (a1.toNat / 2 + a2.toNat % 2 * 2 ^ 63) + 5130594693394684492
+        let t2 := t1 / 2 ^ 64 + (a2.toNat / 2 + a3.toNat % 2 * 2 ^ 63) + 4860397991502200496
+        let t3 := t2 / 2 ^ 64 + (a3.toNat / 2 + a4.toNat % 2 * 2 ^ 63) + 18446744073709551615
+        let t4 := t3 / 2 ^ 64 + (a4.toNat / 2 + a5.toNat % 2 * 2 ^ 63) + 18446744073709551615
+        ⟨t0 % 2 ^ 64, t1 % 2 ^ 64, t2 % 2 ^ 64, t3 % 2 ^ 64, t4 % 2 ^ 64,
+         t4 / 2 ^ 64 + a5.toNat / 2 + 9223372036854775807⟩ := by
+      unfold Scalar6x64.half
+      dsimp only
+      rw [hpar]
+      simp only [NH0, NH1, NH2, NH3, NH4, NH5, Nat.one_mul]
+    dsimp only
+    rw [hspec]
+    exact llvm_scalar_half_odd a0 a1 a2 a3 a4 a5 hone
 
 end Secp384k1.LlvmEquiv
 """

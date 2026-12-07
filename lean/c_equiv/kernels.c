@@ -76,3 +76,19 @@ void kernel_scalar_half(uint64_t *r, const uint64_t *a) {
     secp384k1_scalar_half(&out, &x);
     for (i = 0; i < 6; i++) r[i] = out.d[i];
 }
+
+void kernel_fe_normalize(uint64_t *r, const uint64_t *a) {
+    secp384k1_fe x;
+    int i;
+    for (i = 0; i < 8; i++) x.n[i] = a[i];
+    secp384k1_fe_impl_normalize(&x);
+    for (i = 0; i < 8; i++) r[i] = x.n[i];
+}
+
+void kernel_scalar_add(uint64_t *r, const uint64_t *a, const uint64_t *b) {
+    secp384k1_scalar x, y, out;
+    int i;
+    for (i = 0; i < 6; i++) { x.d[i] = a[i]; y.d[i] = b[i]; }
+    (void)secp384k1_scalar_add(&out, &x, &y);
+    for (i = 0; i < 6; i++) r[i] = out.d[i];
+}
