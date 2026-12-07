@@ -517,6 +517,69 @@ int main(void) {
                         fprintf(stderr, "MISMATCH ELLSWIFT #%ld\n", n_mods); return 1;
                     }
                 }
+                /* MuSig2 2-of-2 end-to-end key agg, nonce agg, partial sign, agg sig, verify */
+                {
+                    secp384k1_keypair kp2;
+                    const secp384k1_pubkey *pks[2];
+                    secp384k1_xonly_pubkey agg_pk;
+                    secp384k1_musig_keyagg_cache cache;
+                    secp384k1_musig_secnonce sn1, sn2;
+                    secp384k1_musig_pubnonce pn1, pn2;
+                    const secp384k1_musig_pubnonce *pns[2];
+                    secp384k1_musig_aggnonce aggn;
+                    secp384k1_musig_session sess;
+                    secp384k1_musig_partial_sig psig1, psig2;
+                    const secp384k1_musig_partial_sig *psigs[2];
+                    unsigned char rand1[48], rand2[48], msig[96];
+                    pks[0] = &pk1; pks[1] = &pk2;
+                    memcpy(rand1, sk1, 48); rand1[0] ^= 0x55;
+                    memcpy(rand2, sk2, 48); rand2[0] ^= 0xaa;
+                    if (!secp384k1_keypair_create(ctx, &kp2, sk2)) return 1;
+                    if (!secp384k1_musig_pubkey_agg(ctx, &agg_pk, &cache, pks, 2)) return 1;
+                    if (!secp384k1_musig_nonce_gen(ctx, &sn1, &pn1, rand1, sk1, &pk1, msg48, &cache, NULL)) return 1;
+                    if (!secp384k1_musig_nonce_gen(ctx, &sn2, &pn2, rand2, sk2, &pk2, msg48, &cache, NULL)) return 1;
+                    pns[0] = &pn1; pns[1] = &pn2;
+                    if (!secp384k1_musig_nonce_agg(ctx, &aggn, pns, 2)) return 1;
+                    if (!secp384k1_musig_nonce_process(ctx, &sess, &aggn, msg48, &cache)) return 1;
+                    if (!secp384k1_musig_partial_sign(ctx, &psig1, &sn1, &kp, &cache, &sess)) return 1;
+                    if (!secp384k1_musig_partial_sign(ctx, &psig2, &sn2, &kp2, &cache, &sess)) return 1;
+                    psigs[0] = &psig1; psigs[1] = &psig2;
+                    if (!secp384k1_musig_partial_sig_agg(ctx, msig, &sess, psigs, 2)) return 1;
+                    if (!secp384k1_schnorrsig_verify(ctx, msig, msg48, 48, &agg_pk)) {
+                        fprintf(stderr, "MISMATCH MUSIG2 #%ld\n", n_mods); return 1;
+                    }
+                }
+                /* Silent Payments sender output creation + recipient scanning agreement */
+                {
+                    secp384k1_silentpayments_recipient recip;
+                    const secp384k1_silentpayments_recipient *recips[1];
+                    secp384k1_xonly_pubkey gen_out;
+                    secp384k1_xonly_pubkey *gen_outs[1];
+                    const secp384k1_xonly_pubkey *tx_outs[1];
+                    const unsigned char *seckeys[1];
+                    const secp384k1_pubkey *in_pks[1];
+                    unsigned char outpoint[52];
+                    secp384k1_silentpayments_prevouts_summary summary;
+                    secp384k1_silentpayments_found_output found_out;
+                    secp384k1_silentpayments_found_output *found_outs[1];
+                    uint32_t n_found = 0;
+                    memset(outpoint, 0x42, sizeof(outpoint));
+                    recip.scan_pubkey = pk2;
+                    recip.spend_pubkey = pk1;
+                    recip.index = 0;
+                    recips[0] = &recip;
+                    gen_outs[0] = &gen_out;
+                    seckeys[0] = sk1;
+                    if (!secp384k1_silentpayments_sender_create_outputs(ctx, gen_outs, recips, 1, outpoint, NULL, 0, seckeys, 1)) return 1;
+                    in_pks[0] = &pk1;
+                    if (!secp384k1_silentpayments_recipient_prevouts_summary_create(ctx, &summary, outpoint, NULL, 0, in_pks, 1)) return 1;
+                    tx_outs[0] = &gen_out;
+                    found_outs[0] = &found_out;
+                    if (!secp384k1_silentpayments_recipient_scan_outputs(ctx, found_outs, &n_found, tx_outs, 1, sk2, &summary, &pk1, NULL, NULL)) return 1;
+                    if (n_found != 1 || secp384k1_xonly_pubkey_cmp(ctx, &found_out.output, &gen_out) != 0) {
+                        fprintf(stderr, "MISMATCH SILENTPAYMENTS #%ld\n", n_mods); return 1;
+                    }
+                }
                 n_mods++;
             }
         } else if (strcmp(cmd, "END") == 0) {
@@ -544,7 +607,7 @@ int main(void) {
            n_grp_dbl, n_grp_add, n_grp_add_ge, n_grp_add_ge_ct);
     printf("  enc/protocols:  b48=%ld der_sig=%ld ecmult_gen+ecmult+const=%ld ecdsa_sign+verify=%ld\n",
            n_b48, n_der, n_ecmult, n_ecdsa);
-    printf("  hash/modules:   sha384+hmac+tag+rfc6979=%ld ecdh=%ld recovery+schnorr+ellswift=%ld\n",
+    printf("  hash/modules:   sha384+hmac+tag+rfc6979=%ld ecdh=%ld rec+schnorr+ell+musig+sp=%ld\n",
            n_hash, n_ecdh, n_mods);
     return 0;
 }
